@@ -41,6 +41,24 @@ export function ollamaConfig(){
   };
 }
 
+function failureClass(status){ if(status===410)return "RESOURCE_GONE"; if(status===404)return "NOT_FOUND"; if(status===401||status===403)return "AUTHORIZATION"; if(status===429)return "RATE_LIMITED"; if(status!==null&&status>=500)return "UPSTREAM_FAILURE"; return "REQUEST_FAILURE"; }
+
+function sanitizedProviderError(error){
+  const value=error?.response?.data?.error;
+  if(typeof value!=="string") return "";
+  return value
+    .replace(/[\r\n\t]+/g," ")
+    .replace(/Bearer\s+\S+/gi,"Bearer [REDACTED]")
+    .replace(/\b(authorization|proxy-authorization)\s*:\s*(?:Basic|Bearer)\s+\S+/gi,"$1=[REDACTED]")
+    .replace(/\b(authorization|proxy-authorization)\b["]?\s*[:=]\s*["]?(?:Basic|Bearer)\s+\S+/gi,"$1=[REDACTED]")
+    .replace(/\b(api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|client[_-]?secret|token|secret|password)\b["]?\s*[:=]\s*["]?\S+/gi,"$1=[REDACTED]")
+    .replace(/\b(api[_-]?key|access[_-]?token|token|secret|password)\s*[:=]\s*["']?[^,\s"']+/gi,"$1=[REDACTED]")
+    .replace(/https?:\/\/[^\s"'<>]+/gi,"[URL]")
+    .replace(/\s+/g," ")
+    .trim()
+    .slice(0,160);
+}
+
 export async function askOllama(prompt,options={}){
   if(typeof prompt!=="string"||!prompt.trim()) return "";
 
@@ -81,7 +99,8 @@ export async function askOllama(prompt,options={}){
   }catch(error){
     const status=Number.isInteger(error?.response?.status)?error.response.status:null;
     const code=typeof error?.code==="string"&&/^[A-Z0-9_-]{1,64}$/i.test(error.code)?error.code:null;
-    console.log("⚠️ Ollama unavailable:",status===null?"REQUEST_FAILED":`HTTP_${status}`,code?`CODE_${code}`:"");
+    const providerError=sanitizedProviderError(error);
+    console.log("⚠️ Ollama unavailable:",status===null?"REQUEST_FAILED":`HTTP_${status}`,code?`CODE_${code}`:"",`CLASS_${failureClass(status)}`,providerError?`DETAIL_${providerError}`:"");
     return "";
   }
 }

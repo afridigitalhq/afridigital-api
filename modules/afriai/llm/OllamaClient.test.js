@@ -102,7 +102,7 @@ test("Ollama errors log sanitized HTTP status without exposing secrets or respon
     axios.post=async()=>{
       const error=new Error("private upstream response body");
       error.code="ERR_BAD_REQUEST";
-      error.response={status:410,data:{message:"private upstream response"}};
+      error.response={status:410,data:{error:'model unavailable {"refresh_token":"refresh-private-secret","refreshToken":"refresh-camel-secret","clientSecret":"client-camel-secret","Authorization":"Basic json-basic-secret"} at https://private.example/path api_key=private-test-api-key Bearer private-bearer-secret Authorization: Basic basic-private-secret apiKey=api-private-secret client_secret=client-private-secret'}};
       throw error;
     };
     console.log=(...args)=>logs.push(args.join(" "));
@@ -111,10 +111,25 @@ test("Ollama errors log sanitized HTTP status without exposing secrets or respon
     const output=logs.join(" ");
     assert.match(output,/HTTP_410/);
     assert.match(output,/CODE_ERR_BAD_REQUEST/);
+    assert.match(output,/CLASS_RESOURCE_GONE/);
     assert.equal(output.includes(testKey),false);
     assert.equal(output.includes(testUrl),false);
     assert.equal(output.includes("private upstream"),false);
     assert.equal(output.includes("private-test-api-key"),false);
+    assert.equal(output.includes("private-bearer-secret"),false);
+    for(const secret of ["basic-private-secret","api-private-secret","client-private-secret","refresh-private-secret","refresh-camel-secret","client-camel-secret","json-basic-secret"]){
+      assert.equal(output.includes(secret),false,`Leaked credential: ${secret}`);
+    }
+    assert.match(output,/authorization=\[REDACTED\]/i);
+    assert.match(output,/apikey=\[REDACTED\]/i);
+    assert.match(output,/client_secret=\[REDACTED\]/i);
+    assert.match(output,/refresh_token=\[REDACTED\]/i);
+    assert.match(output,/DETAIL_model unavailable/);
+    assert.match(output,/\[URL\]/);
+    assert.match(output,/api_key=\[REDACTED\]/);
+    assert.match(output,/Bearer \[REDACTED\]/);
+    const detail=output.split("DETAIL_")[1]||"";
+    assert.ok(detail.length<=160);
   }finally{
     axios.post=originalPost;
     console.log=originalLog;
