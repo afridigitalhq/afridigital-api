@@ -41,8 +41,28 @@ export function createAfriRuncrateAdapter({httpClient=axios,env=process.env}={})
       }catch(error){
         throw new Error(getErrorCode(error));
       }
-      const content=response?.data?.choices?.[0]?.message?.content;
-      if(typeof content!=="string"||!content.trim()) throw new Error("AFRI_RUNCRATE_EMPTY_RESPONSE");
+      const choices=response?.data?.choices;
+      if(!Array.isArray(choices)||choices.length===0) {
+        throw new Error("AFRI_RUNCRATE_NO_CHOICES");
+      }
+      const choice=choices[0];
+      const message=choice?.message;
+      if(!message||typeof message!=="object"||Array.isArray(message)) {
+        throw new Error("AFRI_RUNCRATE_MISSING_MESSAGE");
+      }
+      if(!Object.prototype.hasOwnProperty.call(message,"content")) {
+        throw new Error("AFRI_RUNCRATE_MISSING_CONTENT");
+      }
+      const content=message.content;
+      if(typeof content!=="string") {
+        throw new Error("AFRI_RUNCRATE_INVALID_CONTENT");
+      }
+      if(!content.trim()) {
+        if(typeof choice.finish_reason==="string"&&choice.finish_reason.trim()) {
+          throw new Error("AFRI_RUNCRATE_FINISHED_WITHOUT_TEXT");
+        }
+        throw new Error("AFRI_RUNCRATE_EMPTY_CONTENT");
+      }
       return {provider:"runcrate",model,content,usage:response?.data?.usage||null};
     }
   });

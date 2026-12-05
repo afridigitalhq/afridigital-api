@@ -50,9 +50,34 @@ test("Runcrate rejects missing API key without making a request",async()=>{
   assert.equal(requests.length,0);
 });
 
-test("Runcrate rejects empty responses",async()=>{
+test("Runcrate classifies missing choices safely",async()=>{
+  const {adapter}=setup({post:async()=>({data:{choices:[]}})});
+  await assert.rejects(adapter.generate({prompt:"test"}),e=>e.message==="AFRI_RUNCRATE_NO_CHOICES");
+});
+
+test("Runcrate classifies a missing message safely",async()=>{
+  const {adapter}=setup({post:async()=>({data:{choices:[{}]}})});
+  await assert.rejects(adapter.generate({prompt:"test"}),e=>e.message==="AFRI_RUNCRATE_MISSING_MESSAGE");
+});
+
+test("Runcrate classifies missing content safely",async()=>{
+  const {adapter}=setup({post:async()=>({data:{choices:[{message:{role:"assistant"}}]}})});
+  await assert.rejects(adapter.generate({prompt:"test"}),e=>e.message==="AFRI_RUNCRATE_MISSING_CONTENT");
+});
+
+test("Runcrate rejects non-string content safely",async()=>{
+  const {adapter}=setup({post:async()=>({data:{choices:[{message:{content:{text:"private"}}}]}})});
+  await assert.rejects(adapter.generate({prompt:"test"}),e=>e.message==="AFRI_RUNCRATE_INVALID_CONTENT");
+});
+
+test("Runcrate classifies empty content safely",async()=>{
   const {adapter}=setup({post:async()=>({data:{choices:[{message:{content:"  "}}]}})});
-  await assert.rejects(adapter.generate({prompt:"test"}),/AFRI_RUNCRATE_EMPTY_RESPONSE/);
+  await assert.rejects(adapter.generate({prompt:"test"}),e=>e.message==="AFRI_RUNCRATE_EMPTY_CONTENT");
+});
+
+test("Runcrate identifies completions that finish without text",async()=>{
+  const {adapter}=setup({post:async()=>({data:{choices:[{message:{content:""},finish_reason:"length"}]}})});
+  await assert.rejects(adapter.generate({prompt:"test"}),e=>e.message==="AFRI_RUNCRATE_FINISHED_WITHOUT_TEXT");
 });
 
 test("Runcrate maps upstream HTTP errors to sanitized stable codes",async(t)=>{
