@@ -141,6 +141,31 @@ test("Runcrate failures never expose internal exception messages", async () => {
   assert.equal(JSON.stringify(res.body).includes("private upstream"), false);
 });
 
+test("Runcrate diagnostic exposes only allowlisted provider error codes", async () => {
+  const runtime = runtimeFor([OLLAMA_DIAGNOSTICS_ROLE]);
+  const safeCodes = [
+    "AFRI_RUNCRATE_API_KEY_MISSING",
+    "AFRI_RUNCRATE_AUTH_FAILED",
+    "AFRI_RUNCRATE_PROMPT_TOO_LARGE",
+    "AFRI_RUNCRATE_RATE_LIMITED",
+    "AFRI_RUNCRATE_OVERLOADED",
+    "AFRI_RUNCRATE_UPSTREAM_ERROR",
+    "AFRI_RUNCRATE_TIMEOUT",
+    "AFRI_RUNCRATE_REQUEST_FAILED",
+    "AFRI_RUNCRATE_EMPTY_RESPONSE"
+  ];
+
+  for (const code of safeCodes) {
+    const stack = setup(
+      () => runtime,
+      { async generate() { throw new Error(code); } }
+    );
+    const res = await invoke(stack);
+    assert.equal(res.statusCode, 502, code);
+    assert.equal(res.body.error, code, code);
+  }
+});
+
 test("Runcrate diagnostic enforces its execution timeout", async () => {
   const runtime = runtimeFor([OLLAMA_DIAGNOSTICS_ROLE]);
   const stack = setup(

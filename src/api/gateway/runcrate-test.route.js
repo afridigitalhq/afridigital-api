@@ -5,6 +5,18 @@ const PROMPT = "Explain AfriCommerce in one sentence.";
 const MAX_DURATION_MS = 30000;
 const MAX_RESULT_LENGTH = 2000;
 
+const SAFE_RUNCRATE_ERRORS = new Set([
+  "AFRI_RUNCRATE_API_KEY_MISSING",
+  "AFRI_RUNCRATE_AUTH_FAILED",
+  "AFRI_RUNCRATE_PROMPT_TOO_LARGE",
+  "AFRI_RUNCRATE_RATE_LIMITED",
+  "AFRI_RUNCRATE_OVERLOADED",
+  "AFRI_RUNCRATE_UPSTREAM_ERROR",
+  "AFRI_RUNCRATE_TIMEOUT",
+  "AFRI_RUNCRATE_REQUEST_FAILED",
+  "AFRI_RUNCRATE_EMPTY_RESPONSE"
+]);
+
 export default function runcrateTestRoute(app, {
   generationGateway = AfriDigitalAIGateway,
   timeoutMs = MAX_DURATION_MS,
@@ -61,13 +73,14 @@ export default function runcrateTestRoute(app, {
       });
     } catch (error) {
       const timedOut = error?.code === "RUNCRATE_DIAGNOSTIC_TIMEOUT";
+      const providerError = SAFE_RUNCRATE_ERRORS.has(error?.message)
+        ? error.message
+        : "RUNCRATE_DIAGNOSTIC_FAILED";
 
       return res.status(timedOut ? 504 : 502).json({
         provider: "runcrate",
         status: timedOut ? "TIMEOUT" : "FAILED",
-        error: timedOut
-          ? "RUNCRATE_DIAGNOSTIC_TIMEOUT"
-          : "RUNCRATE_DIAGNOSTIC_FAILED",
+        error: timedOut ? "RUNCRATE_DIAGNOSTIC_TIMEOUT" : providerError,
         durationMs: Date.now() - started
       });
     } finally {
