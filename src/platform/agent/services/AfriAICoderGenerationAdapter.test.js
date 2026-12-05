@@ -67,6 +67,32 @@ test("generates a coding-profile patch proposal through the shared gateway",asyn
 
   assert.equal(received.profile,"coding");
   assert.equal(received.options.responseFormat,"json");
+  assert.deepEqual(received.options.responseSchema,{
+    type:"object",
+    additionalProperties:false,
+    required:["status","summary","changes"],
+    properties:{
+      status:{type:"string",enum:["PATCH_PROPOSAL_READY"]},
+      summary:{type:"string",minLength:1,maxLength:1000},
+      changes:{
+        type:"array",
+        minItems:1,
+        maxItems:8,
+        items:{
+          type:"object",
+          additionalProperties:false,
+          required:["path","operation","content"],
+          properties:{
+            path:{type:"string"},
+            operation:{type:"string",enum:["create","modify"]},
+            content:{type:"string"}
+          }
+        }
+      }
+    }
+  });
+  assert.equal(Object.isFrozen(received.options.responseSchema),true);
+  assert.equal(Object.isFrozen(received.options.responseSchema.properties.changes.items.properties),true);
   assert.match(received.prompt,/reviewable code-change proposal only/);
   assert.equal(result.status,"PATCH_PROPOSAL_READY");
   assert.equal(result.changes[0].path,"modules/example/Validator.js");

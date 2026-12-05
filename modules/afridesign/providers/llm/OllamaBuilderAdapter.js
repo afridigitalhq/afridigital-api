@@ -1,39 +1,26 @@
-import AfriAIProviderRegistry from "../../../afriai/providers/AfriAIProviderRegistry.js";
+import AfriDigitalAIGateway from "../../../afridigital-ai/runtime/AfriDigitalAI.js";
 import AfriBuildBuildIntelligence from "../../intelligence/AfriBuildBuildIntelligence.js";
-import "../../../afriai/providers/bootstrap.js";
 
-const OllamaBuilderAdapter = {
+export function createOllamaBuilderAdapter({
+  generationGateway = AfriDigitalAIGateway,
+  buildIntelligence = AfriBuildBuildIntelligence
+} = {}) {
+  return {
+    name: "ollama-builder",
 
- name:"ollama-builder",
+    capabilities: [
+      "generate",
+      "preview"
+    ],
 
- capabilities:[
-  "generate",
-  "preview"
- ],
+    async generate(request = {}) {
+      const intelligence = buildIntelligence.analyze({
+        type: "UI",
+        buildType: request.type || "web_app",
+        prompt: request.prompt
+      });
 
- async generate(request={}){
-
-  const ollama =
-   AfriAIProviderRegistry.get("ollama");
-
-  if(!ollama){
-   return {
-    provider:this.name,
-    status:"FAILED",
-    reason:"OLLAMA_PROVIDER_NOT_AVAILABLE"
-   };
-  }
-
-
-  const intelligence =
-   AfriBuildBuildIntelligence.analyze({
-    type:"UI",
-    buildType:request.type || "web_app",
-    prompt:request.prompt
-   });
-
-
-  const prompt = `
+      const prompt = `
 You are AfriBuild, an autonomous application builder.
 
 Build:
@@ -60,20 +47,37 @@ Generate:
 Make the UI modern, scalable and mobile friendly.
 `;
 
+      try {
+        const response = await generationGateway.generate({
+          prompt,
+          profile: "design"
+        });
 
-  const response =
-   await ollama.generate(prompt);
+        if (typeof response?.content !== "string" || !response.content.trim()) {
+          return {
+            provider: this.name,
+            status: "FAILED",
+            reason: "LLM_EMPTY_RESPONSE"
+          };
+        }
 
-
-  return {
-   provider:"AfriDigital",
-   engine:"AfriBuild",
-   status:"GENERATED",
-   output:response
+        return {
+          provider: "AfriDigital",
+          engine: "AfriBuild",
+          status: "GENERATED",
+          output: response.content
+        };
+      } catch {
+        return {
+          provider: this.name,
+          status: "FAILED",
+          reason: "LLM_GENERATION_FAILED"
+        };
+      }
+    }
   };
+}
 
- }
-
-};
+const OllamaBuilderAdapter = createOllamaBuilderAdapter();
 
 export default OllamaBuilderAdapter;

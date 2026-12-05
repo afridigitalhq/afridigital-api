@@ -58,6 +58,26 @@ test("Ollama generation and health checks forward optional Bearer authentication
   }
 });
 
+test("Ollama sends a supplied JSON Schema as the native format",async()=>{
+  const originalPost=axios.post;
+  const envKeys=["OLLAMA_URL","OLLAMA_MODEL","OLLAMA_API_KEY"];
+  const previous=Object.fromEntries(envKeys.map(key=>[key,process.env[key]]));
+  const schema={type:"object",additionalProperties:false,required:["ok"],properties:{ok:{type:"boolean"}}};
+  let request;
+  try{
+    process.env.OLLAMA_URL="https://ollama.example/api/generate";
+    process.env.OLLAMA_MODEL="test-model";
+    delete process.env.OLLAMA_API_KEY;
+    axios.post=async(url,body)=>{request={url,body};return {data:{response:JSON.stringify({ok:true})}};};
+    const {askOllama}=await import("./OllamaClient.js?schema-format-test");
+    assert.equal(await askOllama("Return JSON",{responseFormat:"json",responseSchema:schema}),JSON.stringify({ok:true}));
+    assert.equal(request.body.format,schema);
+  }finally{
+    axios.post=originalPost;
+    for(const key of envKeys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];}
+  }
+});
+
 test("Ollama Cloud uses the chat contract and preserves the configured model",async()=>{
   const originalPost=axios.post;
   const envKeys=["OLLAMA_URL","OLLAMA_MODEL","OLLAMA_API_KEY"];

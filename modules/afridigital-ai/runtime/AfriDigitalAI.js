@@ -2,11 +2,13 @@ import {createAfriLLMProviderRegistry} from "../providers/AfriLLMProviderRegistr
 import {createAfriGenerationProfileRegistry} from "../profiles/AfriGenerationProfileRegistry.js";
 import {createAfriGenerationGateway} from "../gateway/AfriGenerationGateway.js";
 import {createAfriOllamaAdapter} from "../providers/ollama/AfriOllamaAdapter.js";
+import {createAfriRuncrateAdapter} from "../providers/runcrate/AfriRuncrateAdapter.js";
 
 const providerRegistry=createAfriLLMProviderRegistry();
 const profileRegistry=createAfriGenerationProfileRegistry();
 
 providerRegistry.register(createAfriOllamaAdapter());
+providerRegistry.register(createAfriRuncrateAdapter());
 
 const providerSelection={};
 for(const profile of profileRegistry.list()){

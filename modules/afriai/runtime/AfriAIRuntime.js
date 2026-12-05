@@ -1,70 +1,65 @@
-import AfriAIProviderRegistry from "../providers/bootstrap.js";
+import KnowledgeProvider from "../providers/KnowledgeProvider.js";
 import AfriAIKnowledgeRetriever from "../knowledge-engine/AfriAIKnowledgeRetriever.js";
-import AfriAIProviderHealth from "../providers/health/AfriAIProviderHealth.js";
 import AfriAIResponseNormalizer from "../response/AfriAIResponseNormalizer.js";
 import AfriAIGroundingGuard from "../guards/AfriAIGroundingGuard.js";
 import AfriAIKnowledgeProjection from "../prompt/AfriAIKnowledgeProjection.js";
 import AfriAIExecutionTrace from "../execution/trace/AfriAIExecutionTrace.js";
 import CoreTraceEngine from "../../core/trace/CoreTraceEngine.js";
+import AfriDigitalAIGateway from "../../afridigital-ai/runtime/AfriDigitalAI.js";
 
 export class AfriAIRuntime {
 
-  constructor(){
+  constructor({generationGateway=AfriDigitalAIGateway}={}){
     this.status = "ready";
+    this.generationGateway = generationGateway;
   }
 
   async generateStructuredPlan(prompt) {
-    const provider = AfriAIProviderRegistry.get("ollama");
-    if (!provider) {
-      return { ok: false, code: "AFRIAICOMMAND_OLLAMA_PROVIDER_MISSING" };
-    }
-
     try {
-      const healthy = await AfriAIProviderHealth.check(provider);
-      if (!healthy) {
-        return { ok: false, code: "AFRIAICOMMAND_OLLAMA_UNAVAILABLE" };
-      }
-      const content = await provider.generate(prompt);
-      if (typeof content !== "string" || !content.trim()) {
+      const result = await this.generationGateway.generate({
+        prompt,
+        profile: "planning"
+      });
+
+      if (typeof result?.content !== "string" || !result.content.trim()) {
         return { ok: false, code: "AFRIAICOMMAND_OLLAMA_EMPTY_RESPONSE" };
       }
-      return { ok: true, provider: provider.name || "ollama", content };
-    } catch {
+
+      return {
+        ok: true,
+        provider: result.provider || "ollama",
+        content: result.content
+      };
+    } catch (error) {
+      const code = error?.message;
+
+      if (code === "AFRI_LLM_PROVIDER_NOT_REGISTERED") {
+        return { ok: false, code: "AFRIAICOMMAND_OLLAMA_PROVIDER_MISSING" };
+      }
+
+      if (code === "AFRI_LLM_PROVIDER_UNAVAILABLE") {
+        return { ok: false, code: "AFRIAICOMMAND_OLLAMA_UNAVAILABLE" };
+      }
+
+      if (code === "AFRI_LLM_EMPTY_RESPONSE") {
+        return { ok: false, code: "AFRIAICOMMAND_OLLAMA_EMPTY_RESPONSE" };
+      }
+
       return { ok: false, code: "AFRIAICOMMAND_OLLAMA_GENERATION_FAILED" };
     }
   }
 
   async ask(message){
+    const trace = AfriAIExecutionTrace.start();
+    const debugRequestId = CoreTraceEngine.start("AfriAI");
 
-    const trace =
-      AfriAIExecutionTrace.start();
+    CoreTraceEngine.event(debugRequestId, "REQUEST_RECEIVED", {
+      service: "AfriAI"
+    });
 
-    const debugRequestId =
-      CoreTraceEngine.start("AfriAI");
-
-    console.log("🤖 AFRIAI RUNTIME HIT:", message);
-
-    CoreTraceEngine.event(
-      debugRequestId,
-      "REQUEST_RECEIVED",
-      {
-        service:"AfriAI",
-        message
-      }
-    );
-    CoreTraceEngine.inspect({stage:"runtime_start",message});
-
-    const knowledge =
-      AfriAIKnowledgeRetriever.retrieve(message);
-
-    const projectedKnowledge =
-      AfriAIKnowledgeProjection.project(
-        message,
-        knowledge
-      );
-
-    const prompt = `
-You are AfriAI, the official intelligence assistant of AfriDigital.
+    const knowledge = AfriAIKnowledgeRetriever.retrieve(message);
+    const projectedKnowledge = AfriAIKnowledgeProjection.project(message, knowledge);
+    const prompt = `You are AfriAI, the official intelligence assistant of AfriDigital.
 
 Rules:
 - Answer using only the AfriDigital knowledge provided.
@@ -78,120 +73,92 @@ ${JSON.stringify(projectedKnowledge)}
 User:
 ${message}
 
-AfriAI:
-`;
+AfriAI:`;
 
-    const providers = [
-      AfriAIProviderRegistry.get("ollama"),
-      AfriAIProviderRegistry.get("knowledge")
-    ];
+    let selectedResponse = null;
+    let selectedProvider = null;
 
-    for(const provider of providers){
-
-      if(!provider) continue;
-
-      const healthy =
-        await AfriAIProviderHealth.check(provider);
-
-      if(!healthy){
-
-        trace.providersChecked.push({
-          provider:provider.name,
-          status:"UNAVAILABLE"
-        });
-
-        console.log(
-          "⏭️ Skipping unhealthy provider:",
-          provider.name
-        );
-
-        continue;
-      }
+    try {
+      const result = await this.generationGateway.generate({
+        prompt,
+        profile: "conversation"
+      });
+      const reply = result?.content;
+      const provider = result?.provider || "unknown";
 
       trace.providersChecked.push({
-        provider:provider.name,
-        status:"READY"
+        provider,
+        status: typeof reply === "string" && reply.trim() ? "READY" : "EMPTY_RESPONSE"
       });
 
-      try{
-
-        const reply =
-          await provider.generate(prompt);
-
-        if(reply && reply.trim()){
-
-          trace.selectedProvider =
-            provider.name;
-
-          const grounding =
-            AfriAIGroundingGuard.evaluate(
-              reply,
-              knowledge
-            );
-
-          CoreTraceEngine.event(
-            debugRequestId,
-            "GROUNDING_VALIDATION",
-            {
-              supported:grounding.supported,
-              status:grounding.status,
-              unsupportedClaims:grounding.unsupportedClaims
-            }
-          );
-
-          if(!grounding.supported){
-
-            console.log(
-              "⚠️ AfriAI grounding rejected:",
-              grounding.unsupportedClaims
-            );
-
-            continue;
-          }
-
-          const normalized =
-            AfriAIResponseNormalizer.normalize(reply, { message });
-
-          normalized.trace =
-            AfriAIExecutionTrace.finish(
-              trace,
-              {
-                selectedProvider:provider.name
-              }
-            );
-
-          CoreTraceEngine.event(
-              debugRequestId,
-              "FINAL_OUTPUT",
-              {
-                provider:normalized.provider,
-                status:normalized.status
-              }
-            );
-
-            normalized.debug =
-              CoreTraceEngine.finish(debugRequestId);
-
-            return normalized;
+      if (typeof reply === "string" && reply.trim()) {
+        const grounding = AfriAIGroundingGuard.evaluate(reply, knowledge);
+        CoreTraceEngine.event(debugRequestId, "GROUNDING_VALIDATION", {
+          supported: grounding.supported,
+          status: grounding.status,
+          unsupportedClaimCount: grounding.unsupportedClaims.length
+        });
+        if (grounding.supported) {
+          selectedResponse = reply;
+          selectedProvider = provider;
         }
+      }
+    } catch {
+      trace.providersChecked.push({
+        provider: "shared-gateway",
+        status: "UNAVAILABLE"
+      });
+    }
 
-      }catch(error){
-
-        console.log(
-          "⚠️ AfriAI provider failed:",
-          provider.name,
-          error.message
-        );
-
+    if (!selectedResponse) {
+      trace.providersChecked.push({
+        provider: KnowledgeProvider.name,
+        status: "FALLBACK"
+      });
+      try {
+        const fallback = await KnowledgeProvider.generate(prompt);
+        const normalizedFallback = AfriAIResponseNormalizer.normalize(fallback);
+        if (
+          normalizedFallback.provider === "knowledge" &&
+          normalizedFallback.grounded === true &&
+          normalizedFallback.status === "READY" &&
+          typeof normalizedFallback.reply === "string" &&
+          normalizedFallback.reply.trim()
+        ) {
+          selectedResponse = fallback;
+          selectedProvider = "knowledge";
+        }
+      } catch {
+        // Keep the safe no-provider response.
       }
     }
 
-    return JSON.stringify({
-      provider:"runtime",
-      status:"NO_PROVIDER_AVAILABLE",
-      knowledge
-    });
+    if (!selectedResponse) {
+      CoreTraceEngine.event(debugRequestId, "FINAL_OUTPUT", {
+        provider: "runtime",
+        status: "NO_PROVIDER_AVAILABLE"
+      });
+      return JSON.stringify({
+        provider: "runtime",
+        status: "NO_PROVIDER_AVAILABLE",
+        knowledge
+      });
+    }
 
+    trace.selectedProvider = selectedProvider;
+    const normalized = AfriAIResponseNormalizer.normalize(
+      selectedResponse,
+      { provider: selectedProvider }
+    );
+    normalized.trace = AfriAIExecutionTrace.finish(trace, {
+      selectedProvider
+    });
+    CoreTraceEngine.event(debugRequestId, "FINAL_OUTPUT", {
+      provider: normalized.provider,
+      status: normalized.status
+    });
+    normalized.debug = CoreTraceEngine.finish(debugRequestId);
+    return normalized;
   }
 
 }

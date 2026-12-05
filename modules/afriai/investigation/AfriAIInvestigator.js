@@ -3,16 +3,21 @@ import AfriAIEvidenceEnricher from "../evidence/enrichment/AfriAIEvidenceEnriche
 import AfriAIEvidenceGuard from "../guards/AfriAIEvidenceGuard.js";
 import AfriAIProviderResilience from "../providers/resilience/AfriAIProviderResilience.js";
 import AfriFixRemediationPlanner from "../remediation/AfriFixRemediationPlanner.js";
-import askOllama from "../llm/OllamaClient.js";
+import AfriDigitalAIGateway from "../../afridigital-ai/runtime/AfriDigitalAI.js";
 
-const AfriAIInvestigator = {
+export function createAfriAIInvestigator({
+  generationGateway = AfriDigitalAIGateway,
+  providerResilience = AfriAIProviderResilience,
+  diagnosisContract = AfriAIDiagnosisContract,
+  evidenceEnricher = AfriAIEvidenceEnricher,
+  evidenceGuard = AfriAIEvidenceGuard,
+  remediationPlanner = AfriFixRemediationPlanner
+} = {}) {
+  return {
+    async investigate(evidence = {}) {
+      const enrichedEvidence = evidenceEnricher.enrich(evidence);
 
-  async investigate(evidence = {}) {
-
-    const enrichedEvidence =
-      AfriAIEvidenceEnricher.enrich(evidence);
-
-    const prompt = `
+      const prompt = `
 You are AfriAI Investigation Engine.
 
 Analyze ONLY the supplied evidence.
@@ -38,19 +43,26 @@ Evidence:
 ${JSON.stringify(enrichedEvidence, null, 2)}
 `;
 
-    const execution =
-      await AfriAIProviderResilience.execute(
+      const execution = await providerResilience.execute(
         enrichedEvidence,
-        async () => await askOllama(prompt)
+        async () => {
+          const response = await generationGateway.generate({
+            prompt,
+            profile: "debugging"
+          });
+          if (typeof response?.content !== "string" || !response.content.trim()) {
+            throw new Error("AFRIAI_INVESTIGATION_EMPTY_RESPONSE");
+          }
+          return response.content;
+        }
       );
 
-    const analysis =
-      execution.status === "PROVIDER_SUCCESS"
-        ? execution.result
-        : "AI provider unavailable. Evidence preserved for later analysis.";
+      const analysis =
+        execution.status === "PROVIDER_SUCCESS"
+          ? execution.result
+          : "AI provider unavailable. Evidence preserved for later analysis.";
 
-    const diagnosis =
-      AfriAIDiagnosisContract.create({
+      const diagnosis = diagnosisContract.create({
         rootCause: analysis,
         affectedComponent: "AfriAI Investigation Pipeline",
         severity:
@@ -67,18 +79,11 @@ ${JSON.stringify(enrichedEvidence, null, 2)}
             : "Restore AI provider connection"
       });
 
-    const diagnosisValidation =
-      AfriAIDiagnosisContract.validate(diagnosis);
+      const diagnosisValidation = diagnosisContract.validate(diagnosis);
+      const evidenceResult = evidenceGuard.evaluate(enrichedEvidence, diagnosis);
 
-    const evidenceGuard =
-      AfriAIEvidenceGuard.evaluate(
-        enrichedEvidence,
-        diagnosis
-      );
-
-    const remediation =
-      evidenceGuard.supported
-        ? AfriFixRemediationPlanner.plan({
+      const remediation = evidenceResult.supported
+        ? remediationPlanner.plan({
             rootCause: diagnosis.rootCause,
             severity: diagnosis.severity,
             confidence: diagnosis.confidence,
@@ -96,23 +101,24 @@ ${JSON.stringify(enrichedEvidence, null, 2)}
             status: "REMEDIATION_BLOCKED"
           };
 
-    return {
-      engine: "AfriAI Investigator",
-      evidence: enrichedEvidence,
-      provider: execution,
-      analysis,
-      diagnosis,
-      diagnosisValidation,
-      evidenceGuard,
-      remediation,
-      status:
-        execution.status === "PROVIDER_SUCCESS"
-          ? "ANALYZED"
-          : "PENDING"
-    };
+      return {
+        engine: "AfriAI Investigator",
+        evidence: enrichedEvidence,
+        provider: execution,
+        analysis,
+        diagnosis,
+        diagnosisValidation,
+        evidenceGuard: evidenceResult,
+        remediation,
+        status:
+          execution.status === "PROVIDER_SUCCESS"
+            ? "ANALYZED"
+            : "PENDING"
+      };
+    }
+  };
+}
 
-  }
-
-};
+const AfriAIInvestigator = createAfriAIInvestigator();
 
 export default AfriAIInvestigator;

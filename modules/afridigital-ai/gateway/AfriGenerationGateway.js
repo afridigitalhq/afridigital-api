@@ -46,7 +46,8 @@ export function createAfriGenerationGateway({
         maxOutputTokens:boundedNumber(options.maxOutputTokens,profileConfig.maxOutputTokens,1,MAX_OUTPUT_TOKENS),
         timeoutMs:boundedNumber(options.timeoutMs,profileConfig.timeoutMs,1000,MAX_TIMEOUT_MS),
         temperature:Number.isFinite(Number(options.temperature))?Math.min(2,Math.max(0,Number(options.temperature))):profileConfig.temperature,
-        responseFormat:options.responseFormat || profileConfig.responseFormat || "text"
+        responseFormat:options.responseFormat || profileConfig.responseFormat || "text",
+        responseSchema:options.responseSchema && typeof options.responseSchema==="object" && !Array.isArray(options.responseSchema) ? options.responseSchema : null
       };
 
       const startedAt=Date.now();

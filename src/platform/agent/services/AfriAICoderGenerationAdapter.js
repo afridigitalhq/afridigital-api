@@ -6,6 +6,41 @@ const MAX_FILE_BYTES=65536;
 const MAX_TOTAL_BYTES=131072;
 const MAX_RESPONSE_BYTES=1048576;
 
+const AFRIAICODER_PROPOSAL_SCHEMA=Object.freeze({
+  type:"object",
+  additionalProperties:false,
+  required:Object.freeze(["status","summary","changes"]),
+  properties:Object.freeze({
+    status:Object.freeze({
+      type:"string",
+      enum:Object.freeze(["PATCH_PROPOSAL_READY"])
+    }),
+    summary:Object.freeze({
+      type:"string",
+      minLength:1,
+      maxLength:1000
+    }),
+    changes:Object.freeze({
+      type:"array",
+      minItems:1,
+      maxItems:8,
+      items:Object.freeze({
+        type:"object",
+        additionalProperties:false,
+        required:Object.freeze(["path","operation","content"]),
+        properties:Object.freeze({
+          path:Object.freeze({type:"string"}),
+          operation:Object.freeze({
+            type:"string",
+            enum:Object.freeze(["create","modify"])
+          }),
+          content:Object.freeze({type:"string"})
+        })
+      })
+    })
+  })
+});
+
 const CAPABILITIES=new Set([
   "engineering.backend"
 ]);
@@ -241,7 +276,7 @@ export function createAfriAICoderGenerationAdapter({
       const generated=await gateway.generate({
         prompt,
         profile:"coding",
-        options:{responseFormat:"json"}
+        options:{responseFormat:"json",responseSchema:AFRIAICODER_PROPOSAL_SCHEMA}
       });
 
       const proposal=parseProposal(generated?.content);

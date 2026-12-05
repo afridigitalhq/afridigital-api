@@ -15,12 +15,12 @@ normalize(providerResponse, context = {}){
      }catch{
 
        return {
-         provider:"ollama",
+         provider:context.provider || "unknown",
          reply:providerResponse,
          sources:[],
          confidence:"LOW",
          executionPath:[
-           "OllamaRawResponse",
+           "LLMRawResponse",
            "ResponseNormalizer"
          ],
          status:"READY"

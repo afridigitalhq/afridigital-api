@@ -24,7 +24,8 @@ export function createAfriOllamaAdapter({provider=OllamaProvider,healthCheck=Afr
         maxOutputTokens:request.maxOutputTokens,
         timeoutMs:request.timeoutMs,
         temperature:request.temperature,
-        responseFormat:request.responseFormat
+        responseFormat:request.responseFormat,
+        ...(request.responseSchema?{...(request.responseSchema?{responseSchema:request.responseSchema}:{})}:{})
       });
       if(typeof content!=="string"||!content.trim()) {
         throw new Error("AFRI_OLLAMA_EMPTY_RESPONSE");

@@ -54,6 +54,15 @@ test("generation enforces bounded request options",async()=>{
   assert.equal(result.ok,true);
 });
 
+test("gateway forwards a supplied response schema unchanged",async()=>{
+  const schema={type:"object",required:["ok"],properties:{ok:{type:"boolean"}}};
+  let received;
+  const registry={get:()=>({name:"schema-provider",supports:()=>true,generate:async request=>{received=request;return {content:JSON.stringify({ok:true})};}})};
+  const gateway=createAfriGenerationGateway({providerRegistry:registry,profileRegistry:createAfriGenerationProfileRegistry(),defaultProvider:"schema-provider"});
+  await gateway.generate({prompt:"Return JSON",profile:"coding",options:{responseFormat:"json",responseSchema:schema}});
+  assert.equal(received.responseSchema,schema);
+});
+
 test("gateway rejects a provider explicitly reporting unavailable health",async()=>{
   const providerRegistry={
     get:()=>({

@@ -79,14 +79,14 @@ export async function askOllama(prompt,options={}){
           messages:[{role:"user",content:prompt}],
           stream:false,
           options:{num_predict:numPredict,temperature},
-          ...(options.responseFormat==="json"?{format:"json"}:{})
+          ...(options.responseFormat==="json"?{format:options.responseSchema&&typeof options.responseSchema==="object" && !Array.isArray(options.responseSchema)?options.responseSchema:"json"}:{})
         }
       :{
           model,
           prompt,
           stream:false,
           options:{num_predict:numPredict,temperature},
-          ...(options.responseFormat==="json"?{format:"json"}:{})
+          ...(options.responseFormat==="json"?{format:options.responseSchema&&typeof options.responseSchema==="object" && !Array.isArray(options.responseSchema)?options.responseSchema:"json"}:{})
         };
     const response=await axios.post(requestUrl,body,{
       timeout,
