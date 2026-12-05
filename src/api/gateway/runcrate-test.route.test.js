@@ -109,6 +109,7 @@ test("authorized diagnostic explicitly selects Runcrate through the shared gatew
   assert.equal(received.provider, "runcrate");
   assert.equal(received.profile, "conversation");
   assert.equal(received.prompt, "Explain AfriCommerce in one sentence.");
+  assert.equal(received.options.maxOutputTokens, 512);
   assert.equal(res.body.provider, "runcrate");
   assert.equal(res.body.status, "SUCCESS");
   assert.equal(res.body.model, "test-model");

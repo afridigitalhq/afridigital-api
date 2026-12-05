@@ -40,7 +40,8 @@ export default function runcrateTestRoute(app, {
         Promise.resolve().then(() => generationGateway.generate({
           prompt: PROMPT,
           profile: "conversation",
-          provider: "runcrate"
+          provider: "runcrate",
+          options: { maxOutputTokens: 512 }
         })),
         new Promise((_, reject) => {
           const limit = Math.min(
