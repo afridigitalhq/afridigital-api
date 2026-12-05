@@ -10,6 +10,7 @@ import metaDebugRoute from "./meta-debug.route.js";
 import modulesRoute from "./modules.route.js";
 import socRoute from "./soc.route.js";
 import ollamaTestRoute from "./ollama-test.route.js";
+import runcrateTestRoute from "./runcrate-test.route.js";
 import ollamaDebugRoute from "./ollama-debug.route.js";
 import ollamaCloudAuthTestRoute from "./ollama-cloud-auth-test.route.js";
 import identityRoute from "./identity.route.js";
@@ -32,6 +33,7 @@ export default function registerRoutes(app) {
   internalA2ARoute(app);
   internalApprovalRoute(app);
   ollamaTestRoute(app);
+  runcrateTestRoute(app);
   ollamaDebugRoute(app);
   ollamaCloudAuthTestRoute(app);
   identityRoute(app);

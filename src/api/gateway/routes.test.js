@@ -12,7 +12,7 @@ test("gateway registers protected Ollama diagnostics and identity endpoints exac
           registrations.set(key, (registrations.get(key) || 0) + 1);
 
           if (method === "get" &&
-              (path === "/api/afriai/ollama-test" || path === "/api/afriai/ollama-debug")) {
+              (path === "/api/afriai/ollama-test" || path === "/api/afriai/ollama-debug" || path === "/api/afriai/runcrate-test")) {
             assert.equal(handlers.length, 2, path + " must have authorization and route handlers");
             assert.equal(typeof handlers[0], "function");
             assert.equal(typeof handlers[1], "function");
@@ -34,6 +34,7 @@ test("gateway registers protected Ollama diagnostics and identity endpoints exac
   for (const key of [
     "get /api/afriai/ollama-test",
     "get /api/afriai/ollama-debug",
+    "get /api/afriai/runcrate-test",
     "post /api/identity/bootstrap-admin",
     "post /api/identity/login",
     "post /api/identity/recover-initial-admin"
