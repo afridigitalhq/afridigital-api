@@ -134,6 +134,18 @@ async function prepareRealHarnessIntegration() {
   assert.equal(Capabilities.get("afriaicommand.execute").enabled, true);
   assert.equal(Capabilities.get("engineering.backend").enabled, true);
 
+  const debugId = AfriAgentProfiles.afridebug.id;
+  const debug = Identity.get(debugId);
+  assert.ok(debug, "AfriDebug identity must exist");
+  if (!debug.provider) {
+    Identity.bindProvider(debugId, "afri-agent-capability-handler-provider");
+  } else {
+    assert.equal(debug.provider, "afri-agent-capability-handler-provider");
+  }
+
+  assert.equal(debug.status, "ACTIVE");
+  assert.equal(Capabilities.get("debug.analyze").enabled, true);
+
   return { Harness, Coder };
 }
 
@@ -254,6 +266,68 @@ test("real internal route executes AfriAICoder through Harness only after receip
   } finally {
     Coder.clearExecutionAdapter();
   }
+});
+
+test("real internal route executes AfriDebug through Harness only after receipt verification", async () => {
+  const { Harness } = await prepareRealHarnessIntegration();
+  const debugId = AfriAgentProfiles.afridebug.id;
+  let receiptVerified = false;
+
+  const handler = setupRealIntegration(Harness, () => ({
+    authority: {
+      async consumeExecutionReceipt({ token, envelope }) {
+        assert.equal(token, "integration-debug-test-receipt");
+        assert.deepEqual(envelope, {
+          sourceAgentId: sourceId,
+          targetAgentId: debugId,
+          capabilityId: "debug.analyze",
+          grantId: "integration-debug-grant-001",
+          stepNumber: 1,
+          taskId: "integration-debug-task-001",
+          planObjective: "Verify AfriDebug execution",
+          planSummary: "Exercise real AfriDebug service dispatch",
+          step: 1,
+          objective: "Diagnose the supplied repository/runtime issue",
+          dependsOn: [],
+          dependencyResults: [],
+          executionChannel: "INTERNAL_ADMIN",
+          paymentPolicy: "NO_AUTOMATIC_PAYMENT"
+        });
+        receiptVerified = true;
+        return { verified: true };
+      }
+    }
+  }));
+
+  const res = await invokeIntegrationBody(handler, {
+    agentId: debugId,
+    task: {
+      capability: "debug.analyze",
+      payload: {
+        objective: "Diagnose the supplied repository/runtime issue",
+        category: "DEBUG",
+        constraints: [],
+        dependencyResults: []
+      }
+    },
+    context: {
+      taskId: "integration-debug-task-001",
+      planObjective: "Verify AfriDebug execution",
+      planSummary: "Exercise real AfriDebug service dispatch",
+      step: 1,
+      stepNumber: 1,
+      grantId: "integration-debug-grant-001",
+      dependsOn: [],
+      executionReceipt: "integration-debug-test-receipt"
+    }
+  });
+
+  assert.equal(receiptVerified, true);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.ok, true);
+  assert.equal(res.body.result.service, "AfriDebug");
+  assert.equal(res.body.result.capability, "debug.analyze");
+  assert.ok(res.body.result.investigation);
 });
 
 test("invalid receipt is rejected before the real AfriAICoder adapter executes", async () => {

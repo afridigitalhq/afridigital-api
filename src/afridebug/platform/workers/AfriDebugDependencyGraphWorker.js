@@ -138,10 +138,21 @@ const AfriDebugDependencyGraphWorker = {
 
     const root =
       repository.path ||
+      repository.repositoryPath ||
       input.path ||
-      process.cwd();
+      input.repositoryPath;
 
-    if (!fs.existsSync(root)) {
+    let validRoot = false;
+    try {
+      validRoot =
+        typeof root === "string" &&
+        root.trim().length > 0 &&
+        fs.statSync(root).isDirectory();
+    } catch {
+      validRoot = false;
+    }
+
+    if (!validRoot) {
 
       return {
 
@@ -160,7 +171,7 @@ const AfriDebugDependencyGraphWorker = {
 
         status:"GRAPH_FAILED",
 
-        error:`Repository path not found: ${root}`,
+        error: "REPOSITORY_PATH_REQUIRED_OR_INVALID",
 
         completedAt:Date.now()
 

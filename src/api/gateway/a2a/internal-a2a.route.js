@@ -6,9 +6,11 @@ import { getAfriAgentApprovalRuntime } from "../../../platform/agent/harness/app
 
 const PATH = "/api/a2a/internal/tasks";
 const SOURCE_AGENT_ID = AfriAgentProfiles.afriaicommand.id;
-const TARGET_AGENT_ID = AfriAgentProfiles.afriaicoder.id;
 const SOURCE_CAPABILITY_ID = "afriaicommand.execute";
-const TARGET_CAPABILITY_ID = "engineering.backend";
+const ALLOWED_TARGETS = new Set([
+  `${AfriAgentProfiles.afriaicoder.id}:engineering.backend`,
+  `${AfriAgentProfiles.afridebug.id}:debug.analyze`
+]);
 const MAX_BYTES = 65536;
 
 function isRecord(value) {
@@ -70,9 +72,8 @@ export default function internalA2ARoute(app, {
     }
 
     if (!isRecord(body) ||
-        body.agentId !== TARGET_AGENT_ID ||
         !isRecord(body.task) ||
-        body.task.capability !== TARGET_CAPABILITY_ID ||
+        !ALLOWED_TARGETS.has(`${body.agentId}:${body.task.capability}`) ||
         !isRecord(body.task.payload) ||
         typeof body.task.payload.objective !== "string" ||
         !body.task.payload.objective.trim() ||
@@ -139,9 +140,9 @@ export default function internalA2ARoute(app, {
 
     try {
       const result = await executeInternal({
-        agentId: TARGET_AGENT_ID,
+        agentId: body.agentId,
         task: {
-          capability: TARGET_CAPABILITY_ID,
+          capability: body.task.capability,
           payload: body.task.payload
         },
         context

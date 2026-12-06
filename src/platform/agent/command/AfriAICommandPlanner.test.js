@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildAfriAICommandPlan, validateAfriAICommandPlan } from "./AfriAICommandPlanner.js";
+import { buildAfriAICommandPlan, buildAfriAICommandPlanWithAI, validateAfriAICommandPlan } from "./AfriAICommandPlanner.js";
 
 const agents = [
   {
@@ -116,4 +116,51 @@ test("rejects empty objectives", () => {
     () => buildAfriAICommandPlan({ objective: " " }),
     { message: "AFRIAICOMMAND_OBJECTIVE_REQUIRED" }
   );
+});
+
+
+test("AI planner prompt requires minimal, correctly paired delegation", async () => {
+  let capturedPrompt = "";
+  await buildAfriAICommandPlanWithAI({
+    objective: "Analyze forex market conditions", agents, capabilities,
+    reasoner: async prompt => {
+      capturedPrompt = prompt;
+      return { ok: true, provider: "ollama", content: JSON.stringify({
+        summary: "Analyze forex market conditions",
+        steps: [{ agentId: "AGENT-AFRIFOREX-001", capability: "market.analyze", task: "Analyze forex market conditions", dependsOn: [] }]
+      }) };
+    }
+  });
+  assert.match(capturedPrompt, /minimum number of agents and steps/i);
+  assert.match(capturedPrompt, /Do NOT create a step for every eligible agent/i);
+  assert.match(capturedPrompt, /same agent entry/i);
+  assert.match(capturedPrompt, /summary MUST be a meaningful, non-empty/i);
+});
+
+test("AI planner blocks proposals with an empty summary", async () => {
+  const result = await buildAfriAICommandPlanWithAI({
+    objective: "Analyze forex market conditions", agents, capabilities,
+    reasoner: async () => ({ ok: true, provider: "ollama", content: JSON.stringify({
+      summary: " ",
+      steps: [{ agentId: "AGENT-AFRIFOREX-001", capability: "market.analyze", task: "Analyze forex", dependsOn: [] }]
+    }) })
+  });
+  assert.equal(result.status, "BLOCKED");
+  assert.equal(result.error, "AFRI_AGENT_EXECUTION_PLAN_SUMMARY_INVALID");
+  assert.equal(result.executionStarted, false);
+  assert.deepEqual(result.steps, []);
+});
+
+test("AI planner blocks a capability not assigned to the selected agent", async () => {
+  const result = await buildAfriAICommandPlanWithAI({
+    objective: "Analyze forex market conditions", agents, capabilities,
+    reasoner: async () => ({ ok: true, provider: "ollama", content: JSON.stringify({
+      summary: "Analyze forex market conditions",
+      steps: [{ agentId: "AGENT-AFRIFOREX-001", capability: "research.analyze", task: "Analyze forex", dependsOn: [] }]
+    }) })
+  });
+  assert.equal(result.status, "BLOCKED");
+  assert.equal(result.error, "AFRI_AGENT_EXECUTION_PLAN_CAPABILITY_NOT_ELIGIBLE");
+  assert.equal(result.executionStarted, false);
+  assert.deepEqual(result.steps, []);
 });
