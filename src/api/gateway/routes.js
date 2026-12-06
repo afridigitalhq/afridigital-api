@@ -15,6 +15,7 @@ import runcrateTestRoute from "./runcrate-test.route.js";
 import ollamaDebugRoute from "./ollama-debug.route.js";
 import ollamaCloudAuthTestRoute from "./ollama-cloud-auth-test.route.js";
 import identityRoute from "./identity.route.js";
+import identityDiagnosticsRoute from "./identity-diagnostics.route.js";
 import healthRoute from "./health.route.js";
 import agentPlatformReadinessRoute from "./agent-platform-readiness.route.js";
 import afriDesignAPKRoute from "./afridesign/afridesign-apk.route.js";
@@ -39,6 +40,7 @@ export default function registerRoutes(app) {
   ollamaDebugRoute(app);
   ollamaCloudAuthTestRoute(app);
   identityRoute(app);
+  identityDiagnosticsRoute(app);
   healthRoute(app);
   agentPlatformReadinessRoute(app);
   afriDesignAPKRoute(app);
