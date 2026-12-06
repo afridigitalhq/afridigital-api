@@ -2,6 +2,7 @@ import afriDebugRoute from "./afridebug/afridebug.route.js";
 import a2aRoute from "./a2a/a2a.route.js";
 import internalA2ARoute from "./a2a/internal-a2a.route.js";
 import internalApprovalRoute from "./a2a/internal-approval.route.js";
+import internalCommandPlanRoute from "./a2a/internal-command-plan.route.js";
 import afriWhatsAppRoute from "./afriwhatsapp/afriwhatsapp.route.js";
 import afriWebRoute from "./afriweb/afriweb.route.js";
 import whatsappDebugRoute from "./whatsapp-debug.route.js";
@@ -32,6 +33,7 @@ export default function registerRoutes(app) {
   a2aRoute(app);
   internalA2ARoute(app);
   internalApprovalRoute(app);
+  internalCommandPlanRoute(app);
   ollamaTestRoute(app);
   runcrateTestRoute(app);
   ollamaDebugRoute(app);
