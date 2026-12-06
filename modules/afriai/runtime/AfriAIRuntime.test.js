@@ -117,6 +117,52 @@ test("structured planning does not force Ollama when another provider is selecte
 });
 
 
+
+test("structured planning forwards an explicit provider override", async () => {
+  let received;
+  const runtime = new AfriAIRuntime({
+    generationGateway: {
+      async generate(request) {
+        received = request;
+        return {
+          provider: "runcrate",
+          content: '{"summary":"Build API","steps":[]}'
+        };
+      }
+    }
+  });
+
+  const result = await runtime.generateStructuredPlan("Build an API", {
+    provider: "runcrate"
+  });
+
+  assert.deepEqual(received, {
+    prompt: "Build an API",
+    profile: "planning",
+    provider: "runcrate"
+  });
+  assert.deepEqual(result, {
+    ok: true,
+    provider: "runcrate",
+    content: '{"summary":"Build API","steps":[]}'
+  });
+});
+
+test("structured planning reports provider-specific errors for an override", async () => {
+  const runtime = new AfriAIRuntime({
+    generationGateway: {
+      async generate() {
+        throw new Error("AFRI_LLM_PROVIDER_UNAVAILABLE");
+      }
+    }
+  });
+
+  assert.deepEqual(
+    await runtime.generateStructuredPlan("Plan", { provider: "runcrate" }),
+    { ok: false, code: "AFRIAICOMMAND_RUNCRATE_UNAVAILABLE" }
+  );
+});
+
 test("AfriAI conversation uses shared gateway and records selected provider", async () => {
   const runtime = new AfriAIRuntime({
     generationGateway: {

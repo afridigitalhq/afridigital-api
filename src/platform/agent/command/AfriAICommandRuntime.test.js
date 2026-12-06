@@ -8,7 +8,7 @@ const AGENT_ID = "AGENT-AFRIAICOMMAND-001";
 const PROVIDER_ID = "afriaicommand-command-provider";
 const CAPABILITY_ID = "afriaicommand.execute";
 
-function createFixture({ reasoner } = {}) {
+function createFixture({ reasoner, aiRuntime, useDefaultReasoner = false } = {}) {
   const agents = new Map([
     ["AGENT-AFRIFOREX-001", {
       id: "AGENT-AFRIFOREX-001",
@@ -81,7 +81,8 @@ function createFixture({ reasoner } = {}) {
     capabilityRegistry,
     harnessRuntime,
     planner: buildAfriAICommandPlanWithAI,
-    reasoner: reasoner || (async () => ({
+    ...(aiRuntime ? { aiRuntime } : {}),
+    ...(!useDefaultReasoner ? { reasoner: reasoner || (async () => ({
       ok: true,
       provider: "test-reasoner",
       content: JSON.stringify({
@@ -93,7 +94,7 @@ function createFixture({ reasoner } = {}) {
           dependsOn: []
         }]
       })
-    }))
+    })) } : {})
   });
 
   return {
@@ -155,6 +156,41 @@ test("plans directly against live registries without creating an internal execut
   assert.equal(result.executionChannel, "INTERNAL_ADMIN");
   assert.equal(result.paymentPolicy, "NO_AUTOMATIC_PAYMENT");
   assert.equal(result.steps.length, 1);
+});
+
+
+test("default command reasoner explicitly selects Runcrate through core AfriAI", async () => {
+  let received;
+  const fixture = createFixture({
+    useDefaultReasoner: true,
+    aiRuntime: {
+      async generateStructuredPlan(prompt, options) {
+        received = { prompt, options };
+        return {
+          ok: true,
+          provider: "runcrate",
+          content: JSON.stringify({
+            summary: "Analyze the market",
+            steps: [{
+              agentId: "AGENT-AFRIFOREX-001",
+              capability: "market.analyze",
+              task: "Analyze current market conditions",
+              dependsOn: []
+            }]
+          })
+        };
+      }
+    }
+  });
+
+  fixture.runtime.initialize();
+  const result = await fixture.runtime.plan("Analyze market conditions");
+
+  assert.equal(result.status, "PREVIEW");
+  assert.equal(result.provider, "runcrate");
+  assert.equal(received.options.provider, "runcrate");
+  assert.equal(typeof received.prompt, "string");
+  assert.match(received.prompt, /Analyze market conditions/);
 });
 
 test("blocks planning when the reasoner is unavailable", async () => {

@@ -14,7 +14,8 @@ export function createAfriAICommandRuntime({
   capabilityRegistry = AfriAgentCapabilityRegistry,
   harnessRuntime = AfriAgentHarnessRuntime,
   planner = buildAfriAICommandPlanWithAI,
-  reasoner = prompt => afriAIRuntime.generateStructuredPlan(prompt),
+  aiRuntime = afriAIRuntime,
+  reasoner = prompt => aiRuntime.generateStructuredPlan(prompt, { provider: "runcrate" }),
   delegationExecutor = AfriAgentDelegationExecutor
 } = {}) {
 

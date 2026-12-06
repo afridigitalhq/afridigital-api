@@ -14,38 +14,42 @@ export class AfriAIRuntime {
     this.generationGateway = generationGateway;
   }
 
-  async generateStructuredPlan(prompt) {
+  async generateStructuredPlan(prompt, { provider = null } = {}) {
+    const providerLabel = String(provider || "ollama").toUpperCase();
+    const errorCode = suffix => `AFRIAICOMMAND_${providerLabel}_${suffix}`;
+
     try {
       const result = await this.generationGateway.generate({
         prompt,
-        profile: "planning"
+        profile: "planning",
+        ...(provider ? { provider } : {})
       });
 
       if (typeof result?.content !== "string" || !result.content.trim()) {
-        return { ok: false, code: "AFRIAICOMMAND_OLLAMA_EMPTY_RESPONSE" };
+        return { ok: false, code: errorCode("EMPTY_RESPONSE") };
       }
 
       return {
         ok: true,
-        provider: result.provider || "ollama",
+        provider: result.provider || provider || "ollama",
         content: result.content
       };
     } catch (error) {
       const code = error?.message;
 
       if (code === "AFRI_LLM_PROVIDER_NOT_REGISTERED") {
-        return { ok: false, code: "AFRIAICOMMAND_OLLAMA_PROVIDER_MISSING" };
+        return { ok: false, code: errorCode("PROVIDER_MISSING") };
       }
 
       if (code === "AFRI_LLM_PROVIDER_UNAVAILABLE") {
-        return { ok: false, code: "AFRIAICOMMAND_OLLAMA_UNAVAILABLE" };
+        return { ok: false, code: errorCode("UNAVAILABLE") };
       }
 
       if (code === "AFRI_LLM_EMPTY_RESPONSE") {
-        return { ok: false, code: "AFRIAICOMMAND_OLLAMA_EMPTY_RESPONSE" };
+        return { ok: false, code: errorCode("EMPTY_RESPONSE") };
       }
 
-      return { ok: false, code: "AFRIAICOMMAND_OLLAMA_GENERATION_FAILED" };
+      return { ok: false, code: errorCode("GENERATION_FAILED") };
     }
   }
 
