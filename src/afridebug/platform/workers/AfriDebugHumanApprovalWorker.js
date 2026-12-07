@@ -1,93 +1,33 @@
 import Queue from "../approval/AfriDebugRepairApprovalQueue.js";
-import Ledger from "../audit/AfriDebugImmutableAuditLedger.js";
 
-
-const AfriDebugHumanApprovalWorker = {
-
-
-  review(input={}){
-
-
-    const decision =
-      typeof input.decision === "string"
+export function createAfriDebugHumanApprovalWorker({ queue = Queue } = {}) {
+  return {
+    review(input = {}) {
+      const decision = typeof input.decision === "string"
         ? input.decision.trim().toLowerCase()
         : "";
 
-    if(decision !== "approve" && decision !== "reject"){
+      if (decision !== "approve" && decision !== "reject") {
+        return { success: false, reason: "APPROVAL_DECISION_REQUIRED" };
+      }
 
+      if (typeof input.approvalId !== "string" || !input.approvalId) {
+        return { success: false, reason: "APPROVAL_ID_REQUIRED" };
+      }
+
+      return decision === "approve"
+        ? queue.approve(input.approvalId, input.reviewer || "human")
+        : queue.reject(input.approvalId, input.reviewer || "human");
+    },
+
+    health() {
       return {
-        success:false,
-        reason:"APPROVAL_DECISION_REQUIRED"
+        service: "AfriDebugHumanApprovalWorker",
+        responsibility: "human-review",
+        status: "healthy"
       };
-
     }
+  };
+}
 
-
-    let result;
-
-
-    if(decision === "approve"){
-
-      result =
-        Queue.approve(
-          input.approvalId,
-          input.reviewer || "human"
-        );
-
-    }
-    else {
-
-      result =
-        Queue.reject(
-          input.approvalId,
-          input.reviewer || "human"
-        );
-
-    }
-
-
-    Ledger.record({
-
-      type:
-        decision === "approve"
-        ? "HUMAN_APPROVAL_GRANTED"
-        : "HUMAN_APPROVAL_REJECTED",
-
-      approvalId:
-        input.approvalId,
-
-      reviewer:
-        input.reviewer || "human",
-
-      actor:
-        "AfriDebugHumanApprovalWorker"
-
-    });
-
-
-    return result;
-
-  },
-
-
-  health(){
-
-    return {
-
-      service:
-        "AfriDebugHumanApprovalWorker",
-
-      responsibility:
-        "human-review",
-
-      status:
-        "healthy"
-
-    };
-
-  }
-
-};
-
-
-export default AfriDebugHumanApprovalWorker;
+export default createAfriDebugHumanApprovalWorker();
