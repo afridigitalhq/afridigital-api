@@ -33,17 +33,19 @@ const AfriDebugKnowledgePersistence = {
   },
 
   save(records = []) {
-    write(records);
+    const safeRecords = records.map(record => ({ ...record, verified: false }));
+    write(safeRecords);
     return {
-      saved: records.length
+      saved: safeRecords.length
     };
   },
 
   append(record = {}) {
     const records = read();
-    records.push(record);
+    const safeRecord = { ...record, verified: false };
+    records.push(safeRecord);
     write(records);
-    return record;
+    return safeRecord;
   },
 
   stats() {

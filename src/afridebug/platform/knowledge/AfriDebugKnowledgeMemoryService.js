@@ -5,88 +5,42 @@ import Persistence from "./AfriDebugKnowledgePersistence.js";
 
 let hydrated = false;
 
-function hydrate(){
-
-  if(hydrated) return;
-
+function hydrate() {
+  if (hydrated) return;
   const records = Persistence.load();
-
-  records.forEach(record => {
-    CaseMemory.store(record);
-  });
-
+  records.forEach(record => CaseMemory.store({ ...record, verified: false }));
   hydrated = true;
 }
 
 const AfriDebugKnowledgeMemoryService = {
-
-  remember(data){
-
+  remember(data = {}) {
     hydrate();
-
-    const record = CaseMemory.store(data);
-
+    const record = CaseMemory.store({ ...data, verified: false });
     Store.save(record);
-
     return record;
-
   },
 
-
-  search(issue){
-
+  search(issue) {
     hydrate();
-
-    return Matcher.match(
-      issue,
-      CaseMemory.list()
-    );
-
+    return Matcher.match(issue, CaseMemory.list());
   },
 
-
-  reinforce(data={}){
-
-    if(!data.verified){
-
-      return {
-        stored:false,
-        reason:"VERIFICATION_REQUIRED"
-
-      };
-
-    }
-
-    return this.remember({
-
-      issue:data.issue,
-
-      resolution:data.resolution,
-
-      outcome:data.outcome,
-
-      source:"AfriDebugKnowledgeReinforcement",
-
-      verified:true
-
-    });
-
+  reinforce() {
+    return {
+      stored: false,
+      reason: "VERIFICATION_NOT_IMPLEMENTED"
+    };
   },
 
-
-  health(){
-
+  health() {
     hydrate();
-
-    return{
-      service:"AfriDebugKnowledgeMemoryService",
-      status:"healthy",
-      cases:CaseMemory.count(),
+    return {
+      service: "AfriDebugKnowledgeMemoryService",
+      status: "healthy",
+      cases: CaseMemory.count(),
       hydrated
     };
-
   }
-
 };
 
 export default AfriDebugKnowledgeMemoryService;

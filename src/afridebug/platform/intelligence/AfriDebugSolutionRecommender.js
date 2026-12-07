@@ -1,8 +1,10 @@
 const AfriDebugSolutionRecommender = {
-
   recommend(results = []) {
+    const eligible = Array.isArray(results)
+      ? results.filter(item => item && item.verified === true)
+      : [];
 
-    if (!results.length) {
+    if (!eligible.length) {
       return {
         found: false,
         confidence: "NONE",
@@ -10,8 +12,7 @@ const AfriDebugSolutionRecommender = {
       };
     }
 
-    const best = results[0];
-
+    const best = eligible[0];
     return {
       found: true,
       confidence:
@@ -19,13 +20,13 @@ const AfriDebugSolutionRecommender = {
         best.similarity >= 0.60 ? "MEDIUM" :
         "LOW",
       recommendation: {
+        id: best.id,
         issue: best.issue,
         resolution: best.resolution,
         similarity: best.similarity,
-        verified: best.verified ?? false
+        verified: true
       }
     };
-
   },
 
   health() {
@@ -34,7 +35,6 @@ const AfriDebugSolutionRecommender = {
       status: "healthy"
     };
   }
-
 };
 
 export default AfriDebugSolutionRecommender;
