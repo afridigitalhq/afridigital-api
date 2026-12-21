@@ -57,11 +57,42 @@ test("renders room polygons and escaped labels", () => {
   assert.match(svg, /data-layer="A-ROOM"/);
 });
 
-test("renders walls as thickness-based SVG lines", () => {
+test("renders walls as filled, thickness-accurate polygons", () => {
   const svg = renderer.render({ model, geometry });
   assert.match(svg, /data-layer="A-WALL"/);
-  assert.match(svg, /data-wall="wall-1"/);
-  assert.match(svg, /stroke-width="10"/);
+  assert.match(svg, /<polygon id="wall-wall-1-0"[^>]*data-wall="wall-1"[^>]*fill="#000000"/);
+  assert.doesNotMatch(svg, /<line id="wall-wall-1-/);
+});
+
+test("joins L and T wall junctions using actual wall thickness", () => {
+  const junctionModel = structuredClone(model);
+  junctionModel.storeys[0].walls = [
+    { id: "horizontal", start: { x: 0, y: 0 }, end: { x: 5000, y: 0 }, thickness: 200, height: 3000 },
+    { id: "vertical", start: { x: 5000, y: 0 }, end: { x: 5000, y: 3000 }, thickness: 200, height: 3000 },
+    { id: "tee", start: { x: 2500, y: 0 }, end: { x: 2500, y: 3000 }, thickness: 200, height: 3000 }
+  ];
+  junctionModel.storeys[0].openings = [];
+  const junctionGeometry = createAfriCAD2DGeometryEngine().generate(junctionModel);
+  const svg = renderer.render({ model: junctionModel, geometry: junctionGeometry });
+  assert.match(svg, /id="wall-horizontal-0"[^>]*points="100,945 355,945 355,955 100,955"/);
+  assert.match(svg, /id="wall-vertical-0"[^>]*points="345,955 345,800 355,800 355,955"/);
+  assert.match(svg, /id="wall-tee-0"/);
+});
+
+test("preserves an opening at a connected wall endpoint", () => {
+  const endpointModel = structuredClone(model);
+  endpointModel.storeys[0].walls = [
+    { id: "host", start: { x: 0, y: 0 }, end: { x: 5000, y: 0 }, thickness: 200, height: 3000 },
+    { id: "return", start: { x: 0, y: 0 }, end: { x: 0, y: 3000 }, thickness: 200, height: 3000 }
+  ];
+  endpointModel.storeys[0].openings = [{
+    id: "endpoint-door", type: "door", wallId: "host",
+    offset: 0, width: 900, height: 2100, sillHeight: 0
+  }];
+  const endpointGeometry = createAfriCAD2DGeometryEngine().generate(endpointModel);
+  const svg = renderer.render({ model: endpointModel, geometry: endpointGeometry });
+  assert.match(svg, /id="wall-host-0"[^>]*points="145,945 350,945 350,955 145,955"/);
+  assert.match(svg, /door-leaf-endpoint-door/);
 });
 
 test("leaves wall gaps at door and window openings", () => {
@@ -70,6 +101,7 @@ test("leaves wall gaps at door and window openings", () => {
   assert.match(svg, /door-swing-door-1/);
   assert.match(svg, /window-symbol-window-1/);
   assert.match(svg, /data-layer="A-DOOR A-WINDOW"/);
+  assert.match(svg, /id="layer-openings-0" data-layer="A-DOOR A-WINDOW" fill="none" stroke="#000000"/);
 });
 
 test("renders half-wall and decorative partitions on a separate layer", () => {
@@ -98,12 +130,19 @@ test("renders half-wall and decorative partitions on a separate layer", () => {
     assert.match(svg, /id="partition-living-dining-screen"/);
     assert.match(svg, new RegExp(`data-partition-type="${type}"`));
     assert.match(svg, /data-layer="A-WALL"/);
-    const line = svg.match(/<line id="partition-living-dining-screen"[^>]*\/>/)?.[0];
-    assert.ok(line, "partition line should be rendered");
+    const footprint = svg.match(/<polygon id="partition-living-dining-screen"[^>]*\/>/)?.[0];
+    assert.ok(footprint, "partition thickness footprint should be rendered");
+    assert.match(footprint, /points="200,798 400,798 400,802 200,802"/);
+    assert.match(footprint, /stroke="#000000"/);
+    assert.match(footprint, new RegExp(`data-height-mm="${partition.height}"`));
+    const heightLabel = svg.match(/<text id="partition-height-living-dining-screen"[^>]*>(.*?)<\/text>/)?.[0];
+    assert.ok(heightLabel, "partition height annotation should be rendered");
+    assert.match(heightLabel, new RegExp(`H=${partition.height / 1000} m`));
+    assert.match(heightLabel, /fill="#000000"/);
     if (type === "DECORATIVE_PARTITION") {
-      assert.match(line, /stroke-dasharray="6 3"/);
+      assert.match(footprint, /stroke-dasharray="6 3"/);
     } else {
-      assert.doesNotMatch(line, /stroke-dasharray/);
+      assert.doesNotMatch(footprint, /stroke-dasharray/);
     }
   }
 });
@@ -143,7 +182,8 @@ test("supports raw and finished drawing modes", () => {
   assert.match(raw, /data-mode="raw"/);
   assert.match(raw, /fill="none" fill-opacity="0"/);
   assert.match(finished, /data-mode="finished"/);
-  assert.match(finished, /fill="#e2e8f0"/);
+  assert.match(finished, /stroke="#000000"/);
+  assert.match(finished, /fill="#FFFFFF" fill-opacity="1"/);
 });
 
 test("rotates the drawing view without mutating the building model", () => {
