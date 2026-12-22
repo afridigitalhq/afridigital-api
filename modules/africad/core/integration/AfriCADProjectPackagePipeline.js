@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -10,10 +11,13 @@ import { createAfriCAD2DSvgRenderer } from "../rendering/AfriCAD2DSvgRenderer.js
 import { createAfriCADArchitecturalPdfExporter } from "../export/AfriCADArchitecturalPdfExporter.js";
 import { exportAfriCADToDxf } from "../export/AfriCADDxfExporter.js";
 import { createAfriCADReportEngine } from "../reporting/AfriCADReportEngine.js";
+import { createAfriCADReport } from "../reporting/AfriCADReportSchema.js";
 import { exportAfriCADReportToPdf } from "../export/AfriCADReportPdfExporter.js";
 import { exportAfriCADReportToCsv } from "../export/AfriCADReportCsvExporter.js";
 import { exportAfriCADReportToXlsx } from "../export/AfriCADReportXlsxExporter.js";
-import { createAfriCADProjectZipExporter } from "../export/AfriCADProjectZipExporter.js";
+import { createAfriCADProjectZipExporter, MISSING_DELIVERABLES } from "../export/AfriCADProjectZipExporter.js";
+
+const sha256 = value => createHash("sha256").update(value).digest("hex");
 
 const defaultInput = () => ({
   project: {
@@ -123,41 +127,52 @@ export function createAfriCADProjectPackagePipeline({
         throw new Error("AFRICAD_PROJECT_PACKAGE_CANONICAL_MODEL_INVALID");
       }
 
-      const geometry2D = geometry2DEngine.generate(model);
-      const geometry3D = geometry3DEngine.generate(model);
+      const modelRevision = String(revision);
+      const canonicalModel = { ...model, revision: modelRevision };
+      const canonicalModelJson = JSON.stringify(canonicalModel);
+      const modelHash = sha256(canonicalModelJson);
+
+      const geometry2D = geometry2DEngine.generate(canonicalModel);
+      const geometry3D = geometry3DEngine.generate(canonicalModel);
 
       const finishedSvg = svgRenderer.render({
-        model,
+        model: canonicalModel,
         geometry: geometry2D,
         mode: "finished"
       });
       const rawSvg = svgRenderer.render({
-        model,
+        model: canonicalModel,
         geometry: geometry2D,
         mode: "raw"
       });
 
       const architecturalDrawing = architecturalPdfExporter.export({
-        model,
+        model: canonicalModel,
         geometry: geometry2D,
         pageSize: "A3",
         orientation: "landscape",
         scale: 100,
-        mode: "finished"
+        mode: "finished",
+        revision: modelRevision,
+        generatedAt,
+        titleBlock: canonicalModel.titleBlock ?? {}
       });
 
-      const dxf = exportAfriCADToDxf({ model, geometry: geometry2D });
+      const dxf = exportAfriCADToDxf({ model: canonicalModel, geometry: geometry2D });
 
       const report = reportEngine.generate({
-        model,
+        model: canonicalModel,
+        buildingType: specification.buildingType,
         discipline: "architecture",
-        revision,
+        revision: modelRevision,
         generatedAt,
         status: "UNVERIFIED",
         source: {
           packagePipeline: "AfriCADProjectPackagePipeline",
           variantId: selectedVariant.variantId,
-          variantSeed: selectedVariant.seed
+          variantSeed: selectedVariant.seed,
+          modelRevision,
+          modelHash
         }
       });
 
@@ -171,6 +186,96 @@ export function createAfriCADProjectPackagePipeline({
         await writeFile(drawingPdfPath, architecturalDrawing.buffer);
         await exportAfriCADReportToPdf(report, reportPdfPath);
         await exportAfriCADReportToXlsx(report, reportXlsxPath);
+
+        const documentationSource = {
+          packagePipeline: "AfriCADProjectPackagePipeline",
+          modelRevision,
+          modelHash,
+          architectureReportId: report.id
+        };
+        const documentationStandards = report.standards ?? {};
+        const missingDeliverableResults = MISSING_DELIVERABLES.map(item =>
+          `NOT_GENERATED: ${item.path} [${item.discipline}/${item.format}] - ${item.reason}`
+        );
+        const sitePlanningMissing = MISSING_DELIVERABLES.filter(item => item.discipline === "site-planning");
+        const disciplineMissing = MISSING_DELIVERABLES.filter(item => item.discipline !== "site-planning");
+
+        const unverifiedAndMissingReport = createAfriCADReport({
+          id: `${canonicalModel.project.id}-unverified-and-missing-information-${modelRevision}`,
+          projectId: canonicalModel.project.id,
+          discipline: "integrated",
+          revision: modelRevision,
+          generatedAt,
+          status: "UNVERIFIED",
+          source: documentationSource,
+          standards: documentationStandards,
+          regulatoryReferences: [],
+          sections: [{
+            id: "unverified-and-missing-information",
+            title: "Unverified and missing information",
+            status: "UNVERIFIED",
+            results: [
+              `Canonical model revision: ${modelRevision}`,
+              `Canonical model SHA-256: ${modelHash}`,
+              "Package status is UNVERIFIED; no statutory approval or professional certification is claimed.",
+              `Missing structural/plumbing/drainage/electrical/mechanical deliverables (${disciplineMissing.length}): each is listed as NOT_GENERATED in Export_Register.json with its reason.`,
+              `Missing site-planning PDF deliverables (${sitePlanningMissing.length}): each is listed as NOT_GENERATED in Export_Register.json with its reason.`,
+              ...missingDeliverableResults,
+              "3D geometry is supplied as JSON; no GLB, GLTF, STL or OBJ mesh interchange file is generated.",
+              "Oyo State and local-authority requirements remain subject to verification by the relevant authority and qualified professionals."
+            ],
+            assumptions: [
+              "Only artifacts recorded as UNVERIFIED in Export_Register.json were generated by this package pipeline.",
+              "Absent discipline deliverables are recorded as NOT_GENERATED rather than supplied as placeholder files."
+            ],
+            warnings: [
+              "Do not treat this concept-stage package as certified construction documentation."
+            ],
+            issues: []
+          }]
+        });
+
+        const engineeringReferencesReport = createAfriCADReport({
+          id: `${canonicalModel.project.id}-engineering-references-and-provenance-${modelRevision}`,
+          projectId: canonicalModel.project.id,
+          discipline: "integrated",
+          revision: modelRevision,
+          generatedAt,
+          status: "UNVERIFIED",
+          source: documentationSource,
+          standards: documentationStandards,
+          regulatoryReferences: [],
+          sections: [{
+            id: "engineering-references-and-provenance",
+            title: "Engineering references and provenance",
+            status: "UNVERIFIED",
+            results: [
+              "No regulatory references are asserted: no source, edition, provision, legal effect or provenance record was resolved for this package.",
+              `Canonical model revision used for all generated artifacts: ${modelRevision}`,
+              `Canonical model SHA-256 used for all generated artifacts: ${modelHash}`,
+              `Jurisdiction snapshot: ${JSON.stringify(documentationStandards.jurisdiction ?? null)}`,
+              "Artifact hashes and generation status are recorded in 08_PROJECT_DOCUMENTATION/Export_Register.json."
+            ],
+            assumptions: [
+              "The jurisdiction snapshot is reproduced from the validated architecture report and is not a statement of legal applicability.",
+              "Reference provenance requires separately verified official sources; none are fabricated here."
+            ],
+            warnings: [
+              "No authority approval, code compliance or professional certification is established by this document."
+            ],
+            issues: []
+          }]
+        });
+
+        const unverifiedPdfPath = join(workspace, "Unverified_and_Missing_Information.pdf");
+        const provenancePdfPath = join(workspace, "Engineering_References_and_Provenance.pdf");
+        await exportAfriCADReportToPdf(unverifiedAndMissingReport, unverifiedPdfPath);
+        await exportAfriCADReportToPdf(engineeringReferencesReport, provenancePdfPath);
+
+        const documentation = {
+          "Unverified_and_Missing_Information.pdf": await readFile(unverifiedPdfPath),
+          "Engineering_References_and_Provenance.pdf": await readFile(provenancePdfPath)
+        };
 
         const drawings = {
           "floor-plan-finished.svg": finishedSvg,
@@ -190,13 +295,17 @@ export function createAfriCADProjectPackagePipeline({
 
         const result = await zipExporter.export({
           outputPath,
-          model,
+          model: canonicalModel,
+          canonicalModelJson,
+          modelRevision,
+          modelHash,
+          generatedAt,
           geometry2D,
           geometry3D,
           drawings,
           reports,
+          documentation,
           outstanding: [
-            "Architectural drawing title block currently uses a hard-coded revision value; verify it against the report revision.",
             "3D geometry is included as JSON; a mesh interchange exporter is not yet available.",
             "Structural and MEP calculations and discipline-specific certified drawings are not generated by this package pipeline.",
             "Oyo local-authority requirements and approval remain subject to verification by the relevant authority and qualified professionals."
@@ -208,16 +317,22 @@ export function createAfriCADProjectPackagePipeline({
           ...result,
           outputPath,
           status: "UNVERIFIED",
+          modelRevision,
+          modelHash,
           variantId: selectedVariant.variantId,
           variantSeed: selectedVariant.seed,
           variantCount: variants.length,
-          livingDiningArrangement: model.storeys[0].livingDiningArrangement,
-          storeyCount: model.storeys.length,
-          roomCount: model.storeys.reduce(
+          livingDiningArrangement: canonicalModel.storeys[0].livingDiningArrangement,
+          storeyCount: canonicalModel.storeys.length,
+          roomCount: canonicalModel.storeys.reduce(
             (total, storey) => total + (storey.rooms?.length ?? 0), 0
           ),
           reportId: report.id,
-          reportRevision: report.revision
+          reportRevision: report.revision,
+          documentationReportIds: [
+            unverifiedAndMissingReport.id,
+            engineeringReferencesReport.id
+          ]
         };
       } finally {
         await rm(workspace, { recursive: true, force: true });

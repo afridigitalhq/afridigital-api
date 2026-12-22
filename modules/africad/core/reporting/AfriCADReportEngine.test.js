@@ -18,9 +18,12 @@ const model = (jurisdiction) => createAfriCADBuildingModel({
 test("generates deterministic architectural room schedules from canonical dimensions", () => {
   const report = createAfriCADReportEngine().generate({
     model: model(),
+    buildingType: "bungalow",
     discipline: "architecture",
     generatedAt: "2026-12-13T12:00:00.000Z"
   });
+  assert.equal(report.sections[0].results[0].buildingType, "bungalow");
+  assert.equal(report.sections[0].results[0].storeyCount, 1);
   assert.equal(report.sections[0].results[0].roomCount, 1);
   assert.equal(report.sections[0].results[0].totalRoomFloorAreaM2, 20);
   assert.equal(report.status, "UNVERIFIED");

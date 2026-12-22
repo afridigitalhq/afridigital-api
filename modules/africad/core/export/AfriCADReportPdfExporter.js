@@ -145,8 +145,18 @@ function makePages(report) {
           section.id === "architectural-room-schedule" &&
           Array.isArray(entry?.storeys);
         addLine(`${index + 1}. ${architectureResult
-          ? `Building: ${entry.storeyCount} storeys; ${entry.roomCount} rooms; floor area ${entry.totalRoomFloorAreaM2} m2`
+          ? `Building type: ${String(entry.buildingType ?? "unspecified").replace(/\b\w/g, c => c.toUpperCase())} (${entry.storeyCount === 1 ? "single-level" : "multi-level"})`
           : printable(entry)}`);
+        if (architectureResult) {
+          addLine(`Technical storeys: ${entry.storeyCount}`);
+          (entry.storeys ?? []).forEach((storey, storeyIndex) => {
+            const abbreviations = ["GF", "FF", "SF", "TF"];
+            const abbreviation = abbreviations[storeyIndex] ?? `${storeyIndex + 1}F`;
+            addLine(`Storey ${storeyIndex + 1}: ${storey.name ?? storey.id} (${abbreviation})`);
+          });
+          addLine(`Rooms: ${entry.roomCount}`);
+          addLine(`Total room floor area: ${entry.totalRoomFloorAreaM2} m2`);
+        }
       });
     }
 

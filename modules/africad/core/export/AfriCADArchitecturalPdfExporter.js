@@ -1,4 +1,5 @@
 import { writeFile } from "node:fs/promises";
+import { createAfriCADTitleBlock } from "../drawing/AfriCADTitleBlock.js";
 
 const PT_PER_MM = 72 / 25.4;
 const PAGE_SIZES = {
@@ -50,7 +51,7 @@ function pdfDocument(width, height, content) {
 
 export function createAfriCADArchitecturalPdfExporter() {
   return {
-    export({ model, geometry, outputPath, pageSize = "A3", orientation = "landscape", scale = 100, mode = "finished", storeyId } = {}) {
+    export({ model, geometry, outputPath, pageSize = "A3", orientation = "landscape", scale = 100, mode = "finished", storeyId, revision = model?.revision ?? "1", generatedAt = new Date().toISOString(), titleBlock: titleBlockInput = model?.titleBlock ?? {} } = {}) {
       if (!model || !geometry || !geometry.site || !geometry.building ||
           !Array.isArray(geometry.storeys) || !geometry.building.footprint?.length) {
         fail("AFRICAD_ARCH_PDF_INPUT_INVALID");
@@ -64,6 +65,16 @@ export function createAfriCADArchitecturalPdfExporter() {
         ? geometry.storeys.find(item => item.id === storeyId)
         : geometry.storeys[0];
       if (!storey) fail("AFRICAD_ARCH_PDF_STOREY_NOT_FOUND");
+      const titleBlock = createAfriCADTitleBlock({
+        model,
+        titleBlock: titleBlockInput,
+        revision,
+        generatedAt,
+        scale: `1:${scale}`,
+        units: "mm",
+        mode,
+        storey
+      });
 
       const [longSide, shortSide] = PAGE_SIZES[pageSize];
       const pageWidthMm = orientation === "landscape" ? longSide : shortSide;
@@ -270,15 +281,15 @@ export function createAfriCADArchitecturalPdfExporter() {
       commands.push(`${fmt(margin * PT_PER_MM)} ${fmt(titleY)} ${fmt((pageWidthMm - margin * 2) * PT_PER_MM)} ${fmt(27 * PT_PER_MM)} re S`);
       commands.push(`${fmt(margin * PT_PER_MM)} ${fmt(25 * PT_PER_MM)} m ${fmt((pageWidthMm - margin) * PT_PER_MM)} ${fmt(25 * PT_PER_MM)} l S`);
 
-      const project = model.project || {};
-      const jurisdiction = project.jurisdiction || {};
-      pageText(project.name || "AfriCAD Architectural Drawing", 16, 33, 10, true);
-      pageText(`Project: ${project.id || "N/A"} | Storey: ${storey.name || storey.id}`, 16, 28, 7);
-      pageText(`Jurisdiction: ${[jurisdiction.country, jurisdiction.state, jurisdiction.localAuthority].filter(Boolean).join(" / ") || "Not specified"}`, 16, 22, 7);
-      pageText(`SCALE 1:${scale}  |  UNITS: mm  |  MODE: ${mode.toUpperCase()}`, 16, 16, 8, true);
-      pageText(`SHEET: ${pageSize} ${orientation.toUpperCase()}  |  REV: 0`, pageWidthMm - 105, 33, 7);
-      pageText(`AfriCAD | Generated ${new Date().toISOString().slice(0, 10)}`, pageWidthMm - 105, 22, 7);
-      pageText("DIMENSIONS IN MILLIMETRES UNLESS NOTED OTHERWISE", pageWidthMm - 105, 16, 6);
+      const projectTitle = titleBlock.project;
+      const drawingTitle = titleBlock.drawing;
+      pageText(projectTitle.name, 16, 33, 10, true);
+      pageText(`PROJECT: ${projectTitle.number} | STOREY: ${drawingTitle.storey}`, 16, 28, 7);
+      pageText(`JURISDICTION: ${projectTitle.jurisdiction}`, 16, 22, 7);
+      pageText(`SCALE ${drawingTitle.scale} | UNITS: ${drawingTitle.units} | MODE: ${drawingTitle.mode}`, 16, 16, 8, true);
+      pageText(`SHEET: ${drawingTitle.sheet === "UNSPECIFIED" ? pageSize : drawingTitle.sheet} ${orientation.toUpperCase()} | REV: ${drawingTitle.revision}`, pageWidthMm - 105, 33, 7);
+      pageText(`DATE: ${drawingTitle.date} | STATUS: ${drawingTitle.status}`, pageWidthMm - 105, 22, 6);
+      pageText(`DRAWING: ${drawingTitle.title} | DIMENSIONS IN MILLIMETRES`, pageWidthMm - 105, 16, 5.5);
 
       const buffer = pdfDocument(pageWidth, pageHeight, commands);
       if (outputPath) return writeFile(outputPath, buffer).then(() => ({

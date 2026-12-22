@@ -33,7 +33,7 @@ function summarizePartitionQuantities(items) {
   };
 }
 
-function createArchitectureSection(model) {
+function createArchitectureSection(model, buildingType) {
   const storeys = model.storeys.map(storey => {
     const partitions = (storey.partitions ?? []).map(createPartitionQuantity);
     return {
@@ -60,6 +60,7 @@ function createArchitectureSection(model) {
     status: "CALCULATED",
     results: [{
       projectId: model.project.id,
+      buildingType,
       buildingWidthMm: model.building.width,
       buildingDepthMm: model.building.depth,
       buildingFootprintM2: roundQuantity(model.building.width * model.building.depth / 1_000_000),
@@ -176,6 +177,7 @@ export function createAfriCADReportEngine({
 
   function generate({
     model,
+    buildingType = "unspecified",
     discipline,
     revision = "1",
     generatedAt = new Date().toISOString(),
@@ -188,6 +190,9 @@ export function createAfriCADReportEngine({
     additionalSections = [],
     regulatoryReferences = []
   } = {}) {
+    if (typeof buildingType !== "string" || !buildingType.trim()) {
+      fail("AFRICAD_REPORT_BUILDING_TYPE_INVALID");
+    }
     if (!isObject(model) || !model.project || !Array.isArray(model.storeys)) {
       fail("AFRICAD_REPORT_MODEL_INVALID");
     }
@@ -200,7 +205,7 @@ export function createAfriCADReportEngine({
     }
 
     const sections = [];
-    if (discipline === "architecture") sections.push(createArchitectureSection(model));
+    if (discipline === "architecture") sections.push(createArchitectureSection(model, buildingType.trim().toLowerCase()));
 
     for (const [index, result] of calculationResults.entries()) {
       if (!isObject(result)) fail("AFRICAD_REPORT_CALCULATION_RESULT_INVALID");

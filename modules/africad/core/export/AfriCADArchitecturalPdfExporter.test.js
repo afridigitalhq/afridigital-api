@@ -93,6 +93,19 @@ test("renders half-wall and decorative partitions as distinct PDF outlines", () 
   }
 });
 
+test("uses canonical revision and supplied generation date in the title block", () => {
+  const result = exporter.export({
+    model: { ...model, revision: "R7" },
+    geometry,
+    generatedAt: "2026-12-21T12:30:00.000Z"
+  });
+  const pdf = result.buffer.toString("binary");
+  assert.ok(pdf.includes("REV: R7"));
+  assert.ok(pdf.includes("DATE: 2026-12-21T12:30:00.000Z"));
+  assert.ok(pdf.includes("AfriCAD Test House"));
+  assert.ok(!pdf.includes("REV: 0"));
+});
+
 test("rejects invalid input, page sizes, scales and storeys", () => {
   assert.throws(() => exporter.export({}), /AFRICAD_ARCH_PDF_INPUT_INVALID/);
   assert.throws(() => exporter.export({ model, geometry, pageSize: "A0" }), /AFRICAD_ARCH_PDF_PAGE_SIZE_UNSUPPORTED/);
