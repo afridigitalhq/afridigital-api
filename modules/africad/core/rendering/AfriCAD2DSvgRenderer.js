@@ -1,3 +1,5 @@
+import { createAfriCADDrawingDocument } from "../drawing/AfriCADDrawingDocument.js";
+import { computeAfriCADModelHash, normalizeAfriCADRevision, resolveAfriCADDrawingDocument } from "../drawing/AfriCADRevisionIntegrity.js";
 const fail = code => { throw new Error(code); };
 const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;"
@@ -21,18 +23,39 @@ export function createAfriCAD2DSvgRenderer({
   const scale = pixelsPerMetre / 1000;
 
   return {
-    render({ model, geometry, mode = "finished", viewRotation = 0 } = {}) {
-      if (
-        !model?.building || !model?.site ||
-        !Array.isArray(model.storeys) ||
-        !geometry?.building?.footprint ||
-        !Array.isArray(geometry.storeys)
-      ) fail("AFRICAD_SVG_RENDER_INPUT_INVALID");
+    render({ model, geometry, drawingDocument, mode = "finished", viewRotation = 0 } = {}) {
       if (!["raw", "finished"].includes(mode)) fail("AFRICAD_SVG_MODE_INVALID");
       if (!Number.isFinite(viewRotation)) fail("AFRICAD_SVG_VIEW_ROTATION_INVALID");
 
-      const siteWidth = model.site.width;
-      const siteDepth = model.site.depth;
+      let drawing = drawingDocument;
+      if (drawing) {
+        const resolved = resolveAfriCADDrawingDocument({
+          drawingDocument,
+          model: model ?? null,
+          geometry: geometry ?? null,
+          revision: model?.revision,
+          code: "AFRICAD_SVG_DRAWING_DOCUMENT_INVALID",
+          revisionCode: "AFRICAD_SVG_DRAWING_DOCUMENT_INVALID",
+          hashCode: "AFRICAD_SVG_DRAWING_DOCUMENT_INVALID",
+          modelCode: "AFRICAD_SVG_RENDER_INPUT_INVALID"
+        });
+        drawing = resolved.drawingDocument;
+      } else {
+        if (
+          !model?.building || !model?.site ||
+          !Array.isArray(model.storeys) ||
+          !geometry?.building?.footprint ||
+          !Array.isArray(geometry.storeys)
+        ) fail("AFRICAD_SVG_RENDER_INPUT_INVALID");
+        const revision = normalizeAfriCADRevision(model.revision, { code: "AFRICAD_SVG_DRAWING_DOCUMENT_INVALID", allowFallback: true, fallback: "1" });
+        const modelHash = computeAfriCADModelHash(model, revision, {
+          revisionCode: "AFRICAD_SVG_DRAWING_DOCUMENT_INVALID",
+          modelCode: "AFRICAD_SVG_RENDER_INPUT_INVALID"
+        });
+        drawing = createAfriCADDrawingDocument({ model, geometry, revision, modelHash });
+      }
+      const siteWidth = drawing.site.width;
+      const siteDepth = drawing.site.depth;
       const angle = ((viewRotation % 360) + 360) % 360;
       const radians = angle * Math.PI / 180;
       const cos = Math.cos(radians);
@@ -69,163 +92,72 @@ export function createAfriCAD2DSvgRenderer({
       ])}" fill="none" stroke="#64748b" stroke-width="1.5" stroke-dasharray="8 5"/>`);
       add(`</g>`);
 
-      const footprint = geometry.building.footprint;
+      const footprint = drawing.building.footprint;
       add(`<g id="layer-building" data-layer="A-WALL">`);
       add(`<polygon id="building-footprint" points="${polygon(footprint)}" fill="none" stroke="${wallColor}" stroke-width="2"/>`);
       add(`</g>`);
 
-      geometry.storeys.forEach((storey, index) => {
-        const sourceStorey = model.storeys.find(s => s.id === storey.id);
-        if (!sourceStorey) fail("AFRICAD_SVG_STOREY_MISMATCH");
+      drawing.storeys.forEach((storey, index) => {
         add(`<g id="storey-${id(storey.id)}" data-storey="${esc(storey.id)}">`);
         add(`<g id="layer-rooms-${index}" data-layer="A-ROOM">`);
         storey.rooms.forEach(room => {
           const points = room.polygon;
-          const center = {
-            x: points.reduce((sum, p) => sum + p.x, 0) / points.length,
-            y: points.reduce((sum, p) => sum + p.y, 0) / points.length
-          };
+          const center = { x: points.reduce((sum, p) => sum + p.x, 0) / points.length, y: points.reduce((sum, p) => sum + p.y, 0) / points.length };
           add(`<polygon id="room-${id(room.id)}" points="${polygon(points)}" fill="${roomFill}" fill-opacity="${roomOpacity}" stroke="${raw ? "#64748b" : "#94a3b8"}" stroke-width="1" stroke-dasharray="${raw ? "2 2" : "4 3"}"/>`);
           add(`<text id="room-label-${id(room.id)}" x="${sx(center.x)}" y="${sy(center.y)}" text-anchor="middle" dominant-baseline="middle" font-size="12" fill="#334155" transform="${textRotation(center.x, center.y)}">${esc(room.name)}</text>`);
         });
         add(`</g>`);
         add(`<g id="layer-walls-${index}" data-layer="A-WALL">`);
-        storey.walls.forEach(wall => {
-          const sourceWall = sourceStorey.walls.find(w => w.id === wall.id);
-          if (!sourceWall) fail("AFRICAD_SVG_WALL_MISMATCH");
-          const a = wall.start;
-          const b = wall.end;
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          const length = Math.hypot(dx, dy);
-          if (!length) fail("AFRICAD_SVG_WALL_ZERO_LENGTH");
-          const half = sourceWall.thickness / 2;
-          const connectedEndpoint = point => storey.walls.some(other =>
-            other.id !== wall.id &&
-            [other.start, other.end].some(endpoint =>
-              Math.hypot(endpoint.x - point.x, endpoint.y - point.y) <= 1
-            )
-          );
-          const extendStart = connectedEndpoint(a);
-          const extendEnd = connectedEndpoint(b);
-          const openings = storey.openings
-            .filter(o => o.wallId === wall.id)
-            .map(o => ({
-              opening: o,
-              start: Math.max(0, ((o.start.x - a.x) * dx + (o.start.y - a.y) * dy) / length),
-              end: Math.min(length, ((o.end.x - a.x) * dx + (o.end.y - a.y) * dy) / length)
-            }))
-            .sort((x, y) => x.start - y.start);
-          let cursor = 0;
-          const intervals = [];
-          for (const opening of openings) {
-            if (opening.start > cursor) intervals.push([cursor, opening.start]);
-            cursor = Math.max(cursor, opening.end);
-          }
-          if (cursor < length) intervals.push([cursor, length]);
-          intervals.forEach(([from, to], segmentIndex) => {
-            const startExtension = from === 0 && extendStart ? half : 0;
-            const endExtension = to === length && extendEnd ? half : 0;
-            const p1 = {
-              x: a.x + dx * (from - startExtension) / length,
-              y: a.y + dy * (from - startExtension) / length
-            };
-            const p2 = {
-              x: a.x + dx * (to + endExtension) / length,
-              y: a.y + dy * (to + endExtension) / length
-            };
-            const nx = -dy / length;
-            const ny = dx / length;
-            const wallBody = [
-              { x: p1.x + nx * half, y: p1.y + ny * half },
-              { x: p2.x + nx * half, y: p2.y + ny * half },
-              { x: p2.x - nx * half, y: p2.y - ny * half },
-              { x: p1.x - nx * half, y: p1.y - ny * half }
-            ];
-            add(`<polygon id="wall-${id(wall.id)}-${segmentIndex}" data-wall="${esc(wall.id)}" points="${polygon(wallBody)}" fill="${wallColor}"/>`);
-          });
+        storey.wallPolygons.forEach(segment => {
+          const segmentIndex = segment.id.slice(segment.id.lastIndexOf(":") + 1);
+          add(`<polygon id="wall-${id(segment.wallId)}-${id(segmentIndex)}" data-wall="${esc(segment.wallId)}" points="${polygon(segment.polygon)}" fill="${wallColor}"/>`);
         });
         add(`</g>`);
         add(`<g id="layer-partitions-${index}" data-layer="A-PARTITION" fill="none">`);
-        (storey.partitions || []).forEach(partition => {
-          const sourcePartition = (sourceStorey.partitions || []).find(p => p.id === partition.id);
-          if (!sourcePartition || sourcePartition.type !== partition.type) {
-            fail("AFRICAD_SVG_PARTITION_MISMATCH");
-          }
-          if (!["HALF_WALL_DEMARCATION", "DECORATIVE_PARTITION"].includes(partition.type)) {
-            fail("AFRICAD_SVG_PARTITION_TYPE_INVALID");
-          }
+        storey.partitions.forEach(partition => {
           const decorative = partition.type === "DECORATIVE_PARTITION";
-          const dx = partition.end.x - partition.start.x;
-          const dy = partition.end.y - partition.start.y;
-          const partitionLength = Math.hypot(dx, dy);
-          if (!partitionLength || !Number.isFinite(partition.thickness) || partition.thickness <= 0) {
-            fail("AFRICAD_SVG_PARTITION_GEOMETRY_INVALID");
-          }
-          const half = partition.thickness / 2;
-          const nx = -dy / partitionLength * half;
-          const ny = dx / partitionLength * half;
-          const partitionBody = [
-            { x: partition.start.x + nx, y: partition.start.y + ny },
-            { x: partition.end.x + nx, y: partition.end.y + ny },
-            { x: partition.end.x - nx, y: partition.end.y - ny },
-            { x: partition.start.x - nx, y: partition.start.y - ny }
-          ];
-          add(`<polygon id="partition-${id(partition.id)}" data-partition="${esc(partition.id)}" data-partition-type="${partition.type}" data-height-mm="${num(partition.height)}" points="${polygon(partitionBody)}" fill="${decorative ? "none" : "#000000"}" stroke="#000000" stroke-width="1"${decorative ? ' stroke-dasharray="6 3"' : ""}/>`);
-          const midpoint = {
-            x: (partition.start.x + partition.end.x) / 2,
-            y: (partition.start.y + partition.end.y) / 2
-          };
-          const length = Math.hypot(partition.end.x - partition.start.x, partition.end.y - partition.start.y) || 1;
-          const labelX = midpoint.x - (partition.end.y - partition.start.y) / length * 180;
-          const labelY = midpoint.y + (partition.end.x - partition.start.x) / length * 180;
-          add(`<text id="partition-height-${id(partition.id)}" data-partition="${esc(partition.id)}" x="${sx(labelX)}" y="${sy(labelY)}" fill="#000000" stroke="none" text-anchor="middle" font-size="10" transform="${textRotation(labelX, labelY)}">H=${num(partition.height / 1000)} m</text>`);
+          const label = partition.heightLabel.position;
+          add(`<polygon id="partition-${id(partition.id)}" data-partition="${esc(partition.id)}" data-partition-type="${partition.type}" data-height-mm="${num(partition.height)}" points="${polygon(partition.polygon)}" fill="${decorative ? "none" : "#000000"}" stroke="#000000" stroke-width="1"${decorative ? ' stroke-dasharray="6 3"' : ""}/>`);
+          add(`<text id="partition-height-${id(partition.id)}" data-partition="${esc(partition.id)}" x="${sx(label.x)}" y="${sy(label.y)}" fill="#000000" stroke="none" text-anchor="middle" font-size="10" transform="${textRotation(label.x, label.y)}">${esc(partition.heightLabel.text)}</text>`);
         });
         add(`</g>`);
         add(`<g id="layer-openings-${index}" data-layer="A-DOOR A-WINDOW" fill="none" stroke="${raw ? "#334155" : "#000000"}" stroke-width="1.5">`);
         storey.openings.forEach(opening => {
-          const a = opening.start;
-          const b = opening.end;
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          const length = distance(a, b);
-          const nx = -dy / length;
-          const ny = dx / length;
-          const offset = Math.max(350, model.storeys[index].walls.find(w => w.id === opening.wallId)?.thickness || 200);
           if (opening.type === "door") {
-            const leaf = { x: a.x + nx * offset, y: a.y + ny * offset };
-            add(`<line id="door-leaf-${id(opening.id)}" x1="${sx(a.x)}" y1="${sy(a.y)}" x2="${sx(leaf.x)}" y2="${sy(leaf.y)}"/>`);
-            add(`<path id="door-swing-${id(opening.id)}" d="M ${sx(leaf.x)} ${sy(leaf.y)} A ${num(length * scale)} ${num(length * scale)} 0 0 1 ${sx(b.x)} ${sy(b.y)}"/>`);
+            const leaf = opening.leaf, swing = opening.swing;
+            add(`<line id="door-leaf-${id(opening.id)}" x1="${sx(leaf.start.x)}" y1="${sy(leaf.start.y)}" x2="${sx(leaf.end.x)}" y2="${sy(leaf.end.y)}"/>`);
+            add(`<path id="door-swing-${id(opening.id)}" d="M ${sx(swing.start.x)} ${sy(swing.start.y)} A ${num(swing.radius * scale)} ${num(swing.radius * scale)} 0 0 1 ${sx(swing.end.x)} ${sy(swing.end.y)}"/>`);
           } else {
-            const gap = 90;
-            add(`<line id="window-symbol-${id(opening.id)}" x1="${sx(a.x + nx * gap)}" y1="${sy(a.y + ny * gap)}" x2="${sx(b.x + nx * gap)}" y2="${sy(b.y + ny * gap)}"/>`);
-            add(`<line x1="${sx(a.x - nx * gap)}" y1="${sy(a.y - ny * gap)}" x2="${sx(b.x - nx * gap)}" y2="${sy(b.y - ny * gap)}"/>`);
+            const [first, second] = opening.symbol;
+            add(`<line id="window-symbol-${id(opening.id)}" x1="${sx(first.start.x)}" y1="${sy(first.start.y)}" x2="${sx(first.end.x)}" y2="${sy(first.end.y)}"/>`);
+            add(`<line x1="${sx(second.start.x)}" y1="${sy(second.start.y)}" x2="${sx(second.end.x)}" y2="${sy(second.end.y)}"/>`);
           }
         });
         add(`</g>`);
         add(`</g>`);
       });
 
-      add(`<g id="layer-dimensions" data-layer="A-DIMS" fill="none" stroke="#0f766e" stroke-width="1">`);
-      const corners = footprint;
-      for (let i = 0; i < 2; i++) {
-        const a = corners[i];
-        const b = corners[i + 1];
-        const m = midpoint(a, b);
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const len = Math.hypot(dx, dy);
-        const nx = -dy / len;
-        const ny = dx / len;
-        const offset = 500;
-        const p1 = { x: a.x + nx * offset, y: a.y + ny * offset };
-        const p2 = { x: b.x + nx * offset, y: b.y + ny * offset };
-        add(`<line x1="${sx(p1.x)}" y1="${sy(p1.y)}" x2="${sx(p2.x)}" y2="${sy(p2.y)}"/>`);
-        add(`<line x1="${sx(a.x)}" y1="${sy(a.y)}" x2="${sx(p1.x)}" y2="${sy(p1.y)}"/>`);
-        add(`<line x1="${sx(b.x)}" y1="${sy(b.y)}" x2="${sx(p2.x)}" y2="${sy(p2.y)}"/>`);
-        add(`<text x="${sx(m.x + nx * offset)}" y="${sy(m.y + ny * offset)}" fill="#0f766e" stroke="none" text-anchor="middle" font-size="11" transform="${textRotation(m.x + nx * offset, m.y + ny * offset)}">${num(distance(a, b) / 1000)} m</text>`);
+      if (raw) {
+        add(`<g id="layer-dimensions" data-layer="A-DIMS" fill="none" stroke="#0f766e" stroke-width="1">`);
+        const dimensions = [
+          ...drawing.building.dimensions,
+          ...drawing.storeys.flatMap(level => level.dimensions)
+        ];
+        dimensions.forEach(dimension => {
+          const a = dimension.witnessStart;
+          const b = dimension.witnessEnd;
+          const p1 = dimension.start;
+          const p2 = dimension.end;
+          const label = dimension.labelAnchor;
+          add(`<g id="dimension-${id(dimension.id)}" data-dimension-id="${esc(dimension.id)}" data-dimension-kind="${esc(dimension.kind)}">`);
+          add(`<line x1="${sx(p1.x)}" y1="${sy(p1.y)}" x2="${sx(p2.x)}" y2="${sy(p2.y)}"/>`);
+          add(`<line x1="${sx(a.x)}" y1="${sy(a.y)}" x2="${sx(p1.x)}" y2="${sy(p1.y)}"/>`);
+          add(`<line x1="${sx(b.x)}" y1="${sy(b.y)}" x2="${sx(p2.x)}" y2="${sy(p2.y)}"/>`);
+          add(`<text x="${sx(label.x)}" y="${sy(label.y)}" fill="#0f766e" stroke="none" text-anchor="middle" font-size="11" transform="${textRotation(label.x, label.y)}">${esc(dimension.label)}</text>`);
+          add(`</g>`);
+        });
+        add(`</g>`);
       }
-      add(`</g>`);
       add(`</g>`);
 
       const northX = width - 32;
@@ -237,7 +169,8 @@ export function createAfriCAD2DSvgRenderer({
       add(`<text x="${num(northX)}" y="${num(northY - 22)}" fill="#0f172a" stroke="none" text-anchor="middle" font-size="12">N</text>`);
       add(`</g>`);
 
-      return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="${num(width)}" height="${num(height)}" viewBox="0 0 ${num(width)} ${num(height)}" role="img" data-mode="${mode}" data-view-rotation="${num(angle)}" aria-label="${esc(model.project?.name || "AfriCAD architectural drawing")}">${elements.join("")}</svg>`;
+      const ariaLabel = esc(model?.project?.name || drawing.projectName || "AfriCAD architectural drawing");
+      return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="${num(width)}" height="${num(height)}" viewBox="0 0 ${num(width)} ${num(height)}" role="img" data-mode="${mode}" data-view-rotation="${num(angle)}" aria-label="${ariaLabel}">${elements.join("")}</svg>`;
     }
   };
 }

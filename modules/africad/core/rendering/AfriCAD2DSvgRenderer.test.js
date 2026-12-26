@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createAfriCADBuildingModel } from "../model/AfriCADBuildingModel.js";
 import { createAfriCAD2DGeometryEngine } from "../geometry/AfriCAD2DGeometryEngine.js";
+import { createAfriCADDrawingDocument } from "../drawing/AfriCADDrawingDocument.js";
 import { createAfriCAD2DSvgRenderer } from "./AfriCAD2DSvgRenderer.js";
 
 const model = createAfriCADBuildingModel({
@@ -148,10 +150,26 @@ test("renders half-wall and decorative partitions on a separate layer", () => {
 });
 
 test("renders building dimensions and units", () => {
-  const svg = renderer.render({ model, geometry });
-  assert.match(svg, /10 m/);
-  assert.match(svg, /8 m/);
+  const svg = renderer.render({ model, geometry, mode: "raw" });
+  assert.match(svg, /10\.00 m/);
+  assert.match(svg, /8\.00 m/);
   assert.match(svg, /data-layer="A-DIMS"/);
+  assert.match(svg, /data-dimension-kind="BUILDING_EDGE"/);
+  assert.match(svg, /data-dimension-kind="SITE_CLEARANCE"/);
+  assert.match(svg, /data-dimension-kind="WALL_LENGTH"/);
+  assert.match(svg, /data-dimension-kind="ROOM_EDGE"/);
+  assert.match(svg, /data-dimension-kind="OPENING_WIDTH"/);
+});
+
+test("shows footprint dimensions only in raw mode", () => {
+  const raw = renderer.render({ model, geometry, mode: "raw" });
+  const finished = renderer.render({ model, geometry, mode: "finished" });
+  assert.match(raw, /data-layer="A-DIMS"/);
+  assert.match(raw, /10\.00 m/);
+  assert.match(raw, /8\.00 m/);
+  assert.doesNotMatch(finished, /data-layer="A-DIMS"/);
+  assert.doesNotMatch(finished, />10\.00 m</);
+  assert.doesNotMatch(finished, />8\.00 m</);
 });
 
 test("escapes project and room text", () => {
@@ -213,4 +231,60 @@ test("produces deterministic SVG output", () => {
   const first = renderer.render({ model, geometry });
   const second = renderer.render({ model, geometry });
   assert.equal(first, second);
+});
+
+test("derives the canonical modelHash when no drawing document is supplied", () => {
+  const revision = String(model.revision ?? "1");
+  const modelHash = createHash("sha256").update(JSON.stringify({ ...model, revision })).digest("hex");
+  const drawingDocument = createAfriCADDrawingDocument({ model, geometry, revision, modelHash });
+  assert.equal(drawingDocument.modelHash, modelHash);
+  assert.equal(renderer.render({ model, geometry }), renderer.render({ model, geometry, drawingDocument }));
+});
+
+
+const modelHashOf = (m, revision = m.revision ?? "1") =>
+  createHash("sha256").update(JSON.stringify({ ...m, revision: String(revision) })).digest("hex");
+
+test("rejects stale or mixed-revision drawing documents", () => {
+  const goodHash = modelHashOf(model, "R9");
+  const drawingDocument = createAfriCADDrawingDocument({ model, geometry, revision: "R9", modelHash: goodHash });
+  const stale = { ...drawingDocument, modelHash: "f".repeat(64) };
+  assert.throws(() => renderer.render({ model, geometry, drawingDocument: stale }), /AFRICAD_SVG_DRAWING_DOCUMENT_INVALID/);
+
+  const mixed = { ...drawingDocument, revision: "R10" };
+  assert.throws(() => renderer.render({ model, geometry, drawingDocument: mixed }), /AFRICAD_SVG_DRAWING_DOCUMENT_INVALID/);
+
+  // revision override via mismatched model revision should reject
+  const modelR10 = { ...model, revision: "R10" };
+  assert.throws(() => renderer.render({ model: modelR10, geometry, drawingDocument }), /AFRICAD_SVG_DRAWING_DOCUMENT_INVALID/);
+});
+
+test("renders from a valid document-only drawing without model/geometry", () => {
+  const revision = "DOC-ONLY-1";
+  const modelHash = modelHashOf(model, revision);
+  const drawingDocument = createAfriCADDrawingDocument({ model, geometry, revision, modelHash });
+  const svg = renderer.render({ drawingDocument });
+  assert.match(svg, /<svg /);
+  assert.match(svg, /id="building-footprint"/);
+  assert.match(svg, /Living Room/);
+  // equivalent to supplying matching model/geometry
+  assert.equal(svg, renderer.render({ model: { ...model, revision }, geometry, drawingDocument }));
+});
+
+test("rejects malformed drawing documents safely", () => {
+  assert.throws(() => renderer.render({ drawingDocument: null }), /AFRICAD_SVG_RENDER_INPUT_INVALID|AFRICAD_SVG_DRAWING_DOCUMENT_INVALID/);
+  assert.throws(() => renderer.render({ drawingDocument: {} }), /AFRICAD_SVG_DRAWING_DOCUMENT_INVALID/);
+  assert.throws(() => renderer.render({ drawingDocument: { schema: "AfriCADDrawingDocument", schemaVersion: 1, units: "mm" } }), /AFRICAD_SVG_DRAWING_DOCUMENT_INVALID/);
+  assert.throws(() => renderer.render({ drawingDocument: { schema: "AfriCADDrawingDocument", schemaVersion: 1, units: "mm", revision: "R1", modelHash: "z".repeat(64), site: {}, building: { footprint: [], dimensions: [] }, storeys: [] } }), /AFRICAD_SVG_DRAWING_DOCUMENT_INVALID/);
+});
+
+test("handles missing/blank/non-string revisions safely on generation path", () => {
+  assert.throws(() => renderer.render({ model: { ...model, revision: "   " }, geometry }), /AFRICAD_SVG_DRAWING_DOCUMENT_INVALID/);
+  assert.throws(() => renderer.render({ model: { ...model, revision: {} }, geometry }), /AFRICAD_SVG_DRAWING_DOCUMENT_INVALID/);
+  // missing revision falls back to "1" deterministically
+  const noRev = { ...model };
+  delete noRev.revision;
+  const svg = renderer.render({ model: noRev, geometry });
+  const doc = createAfriCADDrawingDocument({ model: noRev, geometry, revision: "1", modelHash: modelHashOf(noRev, "1") });
+  assert.equal(svg, renderer.render({ drawingDocument: doc }));
 });

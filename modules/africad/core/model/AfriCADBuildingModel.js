@@ -31,6 +31,32 @@ const buildingFootprintFitsSite = (building, site) => {
   });
 };
 const wallLength = wall => Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y);
+const WALL_CLASSIFICATIONS = ["EXTERNAL", "INTERNAL"];
+const onBoundaryLine = (a, b, axis, value, otherLimit) => {
+  const other = axis === "x" ? "y" : "x";
+  const eps = 1e-7;
+  return Math.abs(a[axis] - value) <= eps &&
+    Math.abs(b[axis] - value) <= eps &&
+    Math.min(a[other], b[other]) >= -eps &&
+    Math.max(a[other], b[other]) <= otherLimit + eps;
+};
+const inferWallClassification = (start, end, building) => {
+  const perimeter = [
+    ["y", 0, building.width],
+    ["y", building.depth, building.width],
+    ["x", 0, building.depth],
+    ["x", building.width, building.depth]
+  ];
+  return perimeter.some(([axis, value, limit]) => onBoundaryLine(start, end, axis, value, limit))
+    ? "EXTERNAL" : "INTERNAL";
+};
+const normalizeWallClassification = (value, start, end, building) => {
+  if (value == null) return inferWallClassification(start, end, building);
+  if (typeof value !== "string") fail("AFRICAD_WALL_CLASSIFICATION_INVALID");
+  const classification = value.trim().toUpperCase();
+  if (!WALL_CLASSIFICATIONS.includes(classification)) fail("AFRICAD_WALL_CLASSIFICATION_INVALID");
+  return classification;
+};
 
 const normalizeLivingDining = (storey, rooms, building, storeyHeight) => {
   const arrangement = storey.livingDiningArrangement ?? "OPEN_PLAN";
@@ -261,18 +287,21 @@ export function createAfriCADBuildingModel(input = {}) {
 
     const normalizedWalls = walls.map(wall => {
       if (!object(wall) || !object(wall.start) || !object(wall.end)) fail("AFRICAD_WALL_INVALID");
+      const start = {
+        x: nonNegative(wall.start.x, "AFRICAD_WALL_COORDINATE_INVALID"),
+        y: nonNegative(wall.start.y, "AFRICAD_WALL_COORDINATE_INVALID")
+      };
+      const end = {
+        x: nonNegative(wall.end.x, "AFRICAD_WALL_COORDINATE_INVALID"),
+        y: nonNegative(wall.end.y, "AFRICAD_WALL_COORDINATE_INVALID")
+      };
       const normalized = {
         id: identifier(wall.id, "AFRICAD_WALL_ID_INVALID"),
-        start: {
-          x: nonNegative(wall.start.x, "AFRICAD_WALL_COORDINATE_INVALID"),
-          y: nonNegative(wall.start.y, "AFRICAD_WALL_COORDINATE_INVALID")
-        },
-        end: {
-          x: nonNegative(wall.end.x, "AFRICAD_WALL_COORDINATE_INVALID"),
-          y: nonNegative(wall.end.y, "AFRICAD_WALL_COORDINATE_INVALID")
-        },
+        start,
+        end,
         thickness: positive(wall.thickness, "AFRICAD_WALL_THICKNESS_INVALID"),
-        height: positive(wall.height ?? height, "AFRICAD_WALL_HEIGHT_INVALID")
+        height: positive(wall.height ?? height, "AFRICAD_WALL_HEIGHT_INVALID"),
+        classification: normalizeWallClassification(wall.classification, start, end, building)
       };
       if (wallLength(normalized) === 0) fail("AFRICAD_WALL_ZERO_LENGTH");
       within(normalized.start.x, building.width, "AFRICAD_WALL_OUTSIDE_BUILDING");

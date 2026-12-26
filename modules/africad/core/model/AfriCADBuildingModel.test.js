@@ -272,3 +272,30 @@ test("allows a configurable wider living-dining passage", () => {
   input.storeys[0].partitions[0].end.y = 2500;
   assert.equal(createAfriCADBuildingModel(input).storeys[0].clearPassageWidthMm, 1500);
 });
+
+test("infers explicit external and internal wall classification from canonical geometry", () => {
+  const input = valid();
+  input.storeys[0].openings = [];
+  input.storeys[0].walls = [
+    { id: "north", start: { x: 0, y: 0 }, end: { x: 15000, y: 0 }, thickness: 225 },
+    { id: "east", start: { x: 15000, y: 0 }, end: { x: 15000, y: 12000 }, thickness: 225 },
+    { id: "south", start: { x: 0, y: 12000 }, end: { x: 15000, y: 12000 }, thickness: 225 },
+    { id: "west", start: { x: 0, y: 0 }, end: { x: 0, y: 12000 }, thickness: 225 },
+    { id: "party", start: { x: 5000, y: 0 }, end: { x: 5000, y: 4000 }, thickness: 150 },
+    { id: "diagonal", start: { x: 0, y: 0 }, end: { x: 15000, y: 12000 }, thickness: 150 }
+  ];
+  const walls = createAfriCADBuildingModel(input).storeys[0].walls;
+  assert.deepEqual(walls.map(wall => wall.classification), [
+    "EXTERNAL", "EXTERNAL", "EXTERNAL", "EXTERNAL", "INTERNAL", "INTERNAL"
+  ]);
+});
+
+test("normalizes explicit wall classification and rejects invalid values", () => {
+  const input = valid();
+  input.storeys[0].walls[0].classification = " internal ";
+  assert.equal(createAfriCADBuildingModel(input).storeys[0].walls[0].classification, "INTERNAL");
+  input.storeys[0].walls[0].classification = "LOAD_BEARING";
+  assert.throws(() => createAfriCADBuildingModel(input), /AFRICAD_WALL_CLASSIFICATION_INVALID/);
+  input.storeys[0].walls[0].classification = 1;
+  assert.throws(() => createAfriCADBuildingModel(input), /AFRICAD_WALL_CLASSIFICATION_INVALID/);
+});

@@ -1,6 +1,8 @@
 import { writeFile } from "node:fs/promises";
 import { createAfriCADTitleBlock } from "../drawing/AfriCADTitleBlock.js";
-
+import { createAfriCADDrawingDocument } from "../drawing/AfriCADDrawingDocument.js";
+import { createAfriCADElevationPdfExporter } from "./AfriCADElevationPdfExporter.js";
+import { computeAfriCADModelHash, normalizeAfriCADRevision, resolveAfriCADDrawingDocument } from "../drawing/AfriCADRevisionIntegrity.js";
 const PT_PER_MM = 72 / 25.4;
 const PAGE_SIZES = {
   A4: [297, 210],
@@ -51,24 +53,53 @@ function pdfDocument(width, height, content) {
 
 export function createAfriCADArchitecturalPdfExporter() {
   return {
-    export({ model, geometry, outputPath, pageSize = "A3", orientation = "landscape", scale = 100, mode = "finished", storeyId, revision = model?.revision ?? "1", generatedAt = new Date().toISOString(), titleBlock: titleBlockInput = model?.titleBlock ?? {} } = {}) {
-      if (!model || !geometry || !geometry.site || !geometry.building ||
-          !Array.isArray(geometry.storeys) || !geometry.building.footprint?.length) {
-        fail("AFRICAD_ARCH_PDF_INPUT_INVALID");
-      }
+    exportElevationPackage(options) {
+      return createAfriCADElevationPdfExporter().export(options);
+    },
+    export({ model, geometry, drawingDocument, outputPath, pageSize = "A3", orientation = "landscape", scale = 100, mode = "finished", storeyId, revision, generatedAt = new Date().toISOString(), titleBlock: titleBlockInput = model?.titleBlock ?? {} } = {}) {
       if (!PAGE_SIZES[pageSize]) fail("AFRICAD_ARCH_PDF_PAGE_SIZE_UNSUPPORTED");
       if (!["landscape", "portrait"].includes(orientation)) fail("AFRICAD_ARCH_PDF_ORIENTATION_INVALID");
       if (!finite(scale) || scale <= 0) fail("AFRICAD_ARCH_PDF_SCALE_INVALID");
       if (!["raw", "finished"].includes(mode)) fail("AFRICAD_ARCH_PDF_MODE_UNSUPPORTED");
 
+      let drawing;
+      let effectiveRevision;
+      if (drawingDocument) {
+        const resolved = resolveAfriCADDrawingDocument({
+          drawingDocument,
+          model: model ?? null,
+          geometry: geometry ?? null,
+          revision: revision !== undefined ? revision : (model?.revision ?? drawingDocument?.revision),
+          code: "AFRICAD_ARCH_PDF_DRAWING_DOCUMENT_INVALID",
+          revisionCode: "AFRICAD_ARCH_PDF_DRAWING_DOCUMENT_INVALID",
+          hashCode: "AFRICAD_ARCH_PDF_DRAWING_DOCUMENT_INVALID",
+          modelCode: "AFRICAD_ARCH_PDF_INPUT_INVALID"
+        });
+        drawing = resolved.drawingDocument;
+        effectiveRevision = resolved.revision;
+      } else {
+        if (!model || !geometry || !geometry.site || !geometry.building ||
+            !Array.isArray(geometry.storeys) || !geometry.building.footprint?.length) {
+          fail("AFRICAD_ARCH_PDF_INPUT_INVALID");
+        }
+        effectiveRevision = normalizeAfriCADRevision(
+          revision !== undefined ? revision : model?.revision,
+          { code: "AFRICAD_ARCH_PDF_DRAWING_DOCUMENT_INVALID", allowFallback: true, fallback: "1" }
+        );
+        const modelHash = computeAfriCADModelHash(model, effectiveRevision, {
+          revisionCode: "AFRICAD_ARCH_PDF_DRAWING_DOCUMENT_INVALID",
+          modelCode: "AFRICAD_ARCH_PDF_INPUT_INVALID"
+        });
+        drawing = createAfriCADDrawingDocument({ model, geometry, revision: effectiveRevision, modelHash });
+      }
       const storey = storeyId
-        ? geometry.storeys.find(item => item.id === storeyId)
-        : geometry.storeys[0];
+        ? drawing.storeys.find(item => item.id === storeyId)
+        : drawing.storeys[0];
       if (!storey) fail("AFRICAD_ARCH_PDF_STOREY_NOT_FOUND");
       const titleBlock = createAfriCADTitleBlock({
-        model,
+        model: model ?? {},
         titleBlock: titleBlockInput,
-        revision,
+        revision: effectiveRevision,
         generatedAt,
         scale: `1:${scale}`,
         units: "mm",
@@ -87,8 +118,8 @@ export function createAfriCADArchitecturalPdfExporter() {
       const drawingY = 48;
       const drawingWidth = pageWidthMm - 48;
       const drawingHeight = pageHeightMm - 70;
-      const siteWidth = geometry.site.width;
-      const siteDepth = geometry.site.depth;
+      const siteWidth = drawing.site.width;
+      const siteDepth = drawing.site.depth;
 
       if (!finite(siteWidth) || !finite(siteDepth) || siteWidth <= 0 || siteDepth <= 0) {
         fail("AFRICAD_ARCH_PDF_SITE_INVALID");
@@ -142,133 +173,65 @@ export function createAfriCADArchitecturalPdfExporter() {
       ];
       polyline(site, true);
       commands.push("1.2 w");
-      polyline(geometry.building.footprint, true);
+      polyline(drawing.building.footprint, true);
 
-      const openings = storey.openings || [];
-      for (const wall of storey.walls || []) {
-        const dx = wall.end.x - wall.start.x;
-        const dy = wall.end.y - wall.start.y;
-        const length = Math.hypot(dx, dy);
-        if (!length || !finite(wall.thickness) || wall.thickness <= 0) continue;
+      for (const segment of storey.wallPolygons) {
+        polyline(segment.polygon, true);
+      }
 
-        const ux = dx / length;
-        const uy = dy / length;
-        const nx = -uy * wall.thickness / 2;
-        const ny = ux * wall.thickness / 2;
-        const wallOpenings = openings
-          .filter(o => o.wallId === wall.id)
-          .map(o => {
-            const start = (o.start.x - wall.start.x) * ux + (o.start.y - wall.start.y) * uy;
-            const end = (o.end.x - wall.start.x) * ux + (o.end.y - wall.start.y) * uy;
-            return [Math.max(0, Math.min(start, end)), Math.min(length, Math.max(start, end)), o];
-          })
-          .filter(([a, b]) => b > a)
-          .sort((a, b) => a[0] - b[0]);
-
-        const drawEdge = offset => {
-          let cursor = 0;
-          const edgePoint = distance => ({
-            x: wall.start.x + ux * distance + nx * offset,
-            y: wall.start.y + uy * distance + ny * offset
-          });
-          for (const [a, b] of wallOpenings) {
-            if (a > cursor) line(edgePoint(cursor), edgePoint(a));
-            cursor = Math.max(cursor, b);
-          }
-          if (cursor < length) line(edgePoint(cursor), edgePoint(length));
-        };
-
-        drawEdge(1);
-        drawEdge(-1);
-
-        const cap = distance => {
-          const center = {
-            x: wall.start.x + ux * distance,
-            y: wall.start.y + uy * distance
-          };
-          line(
-            { x: center.x + nx, y: center.y + ny },
-            { x: center.x - nx, y: center.y - ny }
-          );
-        };
-        cap(0);
-        cap(length);
-
-        for (const [a, b, opening] of wallOpenings) {
-          const center = distance => ({
-            x: wall.start.x + ux * distance,
-            y: wall.start.y + uy * distance
-          });
-          const openingStart = center(a);
-          const openingEnd = center(b);
-
-          if (opening.type === "window") {
-            const offset = wall.thickness * 0.2;
-            line(
-              { x: openingStart.x + nx * offset, y: openingStart.y + ny * offset },
-              { x: openingEnd.x + nx * offset, y: openingEnd.y + ny * offset }
-            );
-            line(
-              { x: openingStart.x - nx * offset, y: openingStart.y - ny * offset },
-              { x: openingEnd.x - nx * offset, y: openingEnd.y - ny * offset }
-            );
-          } else if (opening.type === "door") {
-            line(openingStart, openingEnd);
-          }
+      for (const opening of storey.openings) {
+        if (opening.type === "window") {
+          for (const symbol of opening.symbol) line(symbol.start, symbol.end);
+        } else if (opening.type === "door") {
+          line(opening.leaf.start, opening.leaf.end);
         }
       }
 
-      for (const partition of storey.partitions || []) {
-        const dx = partition.end.x - partition.start.x;
-        const dy = partition.end.y - partition.start.y;
-        const length = Math.hypot(dx, dy);
-        if (!finite(length) || length <= 0 ||
-            !finite(partition.thickness) || partition.thickness <= 0 ||
-            !["HALF_WALL_DEMARCATION", "DECORATIVE_PARTITION"].includes(partition.type)) {
-          fail("AFRICAD_ARCH_PDF_PARTITION_INVALID");
-        }
-
-        const nx = -dy / length * partition.thickness / 2;
-        const ny = dx / length * partition.thickness / 2;
-        const a = { x: partition.start.x + nx, y: partition.start.y + ny };
-        const b = { x: partition.end.x + nx, y: partition.end.y + ny };
-        const c = { x: partition.end.x - nx, y: partition.end.y - ny };
-        const d = { x: partition.start.x - nx, y: partition.start.y - ny };
-
+      for (const partition of storey.partitions) {
         if (partition.type === "HALF_WALL_DEMARCATION") {
           commands.push("0 0.55 0.55 RG 1.1 w [] 0 d");
-        } else {
+        } else if (partition.type === "DECORATIVE_PARTITION") {
           commands.push("0.45 0.2 0.65 RG 1 w [4 2] 0 d");
+        } else {
+          fail("AFRICAD_ARCH_PDF_PARTITION_INVALID");
         }
-        polyline([a, b, c, d], true);
+        polyline(partition.polygon, true);
+        const [labelX, labelY] = p(partition.heightLabel.position);
+        text(partition.heightLabel.text, labelX, labelY, 6, true);
       }
       commands.push("[] 0 d 0 G 0.7 w");
 
       for (const room of storey.rooms || []) {
         polyline(room.polygon, true);
-        const center = room.polygon.reduce(
-          (acc, point) => ({ x: acc.x + point.x / room.polygon.length, y: acc.y + point.y / room.polygon.length }),
-          { x: 0, y: 0 }
-        );
-        const [x, y] = p(center);
+        const labelPosition = room.label?.position;
+        if (!labelPosition) throw new Error("AFRICAD_ARCH_PDF_ROOM_LABEL_POSITION_MISSING");
+        const [x, y] = p(labelPosition);
         text(room.name || room.id || "ROOM", x, y, 7, true);
       }
 
-      const footprint = geometry.building.footprint;
-      const minX = Math.min(...footprint.map(v => v.x));
-      const maxX = Math.max(...footprint.map(v => v.x));
-      const minY = Math.min(...footprint.map(v => v.y));
-      const maxY = Math.max(...footprint.map(v => v.y));
-      const dimOffset = Math.max(siteWidth, siteDepth) * 0.035;
-      const dimY = minY - dimOffset;
-      const dimX = minX - dimOffset;
-      const dimA = { x: minX, y: dimY };
-      const dimB = { x: maxX, y: dimY };
-      line({ x: minX, y: minY }, dimA);
-      line({ x: maxX, y: minY }, dimB);
-      line(dimA, dimB);
-      const [dx, dy] = p({ x: (minX + maxX) / 2, y: dimY });
-      text(`${((maxX - minX) / 1000).toFixed(2)} m`, dx - 15, dy - 10, 7);
+      const buildingDimensions = drawing.building.dimensions;
+      const storeyDimensions = storey.dimensions;
+      if (!Array.isArray(buildingDimensions) || buildingDimensions.length < 2) {
+        fail("AFRICAD_ARCH_PDF_BUILDING_DIMENSIONS_MISSING");
+      }
+      if (!Array.isArray(storeyDimensions)) {
+        fail("AFRICAD_ARCH_PDF_STOREY_DIMENSIONS_MISSING");
+      }
+      const renderDimension = dimension => {
+        if (!dimension || !dimension.witnessStart || !dimension.witnessEnd ||
+            !dimension.start || !dimension.end || !dimension.labelAnchor ||
+            typeof dimension.label !== "string" || !dimension.label) {
+          fail("AFRICAD_ARCH_PDF_DIMENSION_RECORD_INVALID");
+        }
+        line(dimension.witnessStart, dimension.start);
+        line(dimension.witnessEnd, dimension.end);
+        line(dimension.start, dimension.end);
+        const [labelX, labelY] = p(dimension.labelAnchor);
+        text(dimension.label, labelX - 15, labelY - 10, 7);
+      };
+      for (const dimension of [...buildingDimensions, ...storeyDimensions]) {
+        renderDimension(dimension);
+      }
 
       const [northX, northY] = p({ x: siteWidth - siteWidth * 0.06, y: siteDepth - siteDepth * 0.06 });
       commands.push(`${fmt(northX)} ${fmt(northY - 18)} m ${fmt(northX)} ${fmt(northY + 18)} l S`);

@@ -1,7 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createAfriCAD2DGeometryEngine } from "../geometry/AfriCAD2DGeometryEngine.js";
+import { createAfriCADDrawingDocument } from "../drawing/AfriCADDrawingDocument.js";
 import { createAfriCADArchitecturalPdfExporter } from "./AfriCADArchitecturalPdfExporter.js";
+
+const sha256 = value => createHash("sha256").update(value).digest("hex");
+const modelHashOf = (model, revision = model.revision ?? "1") =>
+  sha256(JSON.stringify({ ...model, revision: String(revision) }));
 
 const model = {
   project: {
@@ -41,6 +47,45 @@ test("exports a valid vector PDF architectural sheet", () => {
   assert.ok(pdf.includes("Living Room"));
   assert.ok(pdf.includes("SCALE 1:100"));
   assert.ok(pdf.includes("Ground Floor"));
+});
+
+test("uses the supplied revision-bound drawing document for architectural geometry", () => {
+  const drawingDocument = createAfriCADDrawingDocument({
+    model, geometry, revision: "PDF-SHARED-R2", modelHash: modelHashOf(model, "PDF-SHARED-R2")
+  });
+  const shared = exporter.export({ model, geometry, drawingDocument });
+  const documentOnly = exporter.export({ drawingDocument });
+  const fallback = exporter.export({ model, geometry });
+  assert.ok(shared.buffer.toString("binary").includes("Living Room"));
+  assert.ok(documentOnly.buffer.toString("binary").includes("Living Room"));
+  assert.ok(documentOnly.buffer.toString("binary").includes("REV: PDF-SHARED-R2"));
+  assert.equal(documentOnly.storeyId, "ground");
+  assert.equal(shared.storeyId, "ground");
+  assert.ok(shared.buffer.toString("binary").includes("REV: PDF-SHARED-R2"));
+  assert.ok(fallback.buffer.toString("binary").includes("REV: 1"));
+  assert.throws(
+    () => exporter.export({ model, geometry, drawingDocument: { schema: "Wrong", schemaVersion: 1, units: "mm", storeys: [] } }),
+    /AFRICAD_ARCH_PDF_DRAWING_DOCUMENT_INVALID/
+  );
+});
+
+test("renders building and selected-storey dimensions from canonical drawing records", () => {
+  const drawingDocument = createAfriCADDrawingDocument({
+    model, geometry, revision: "PDF-DIMENSIONS-R1",
+    modelHash: modelHashOf(model, "PDF-DIMENSIONS-R1")
+  });
+  const storeyDimensions = drawingDocument.storeys[0].dimensions;
+  assert.ok(storeyDimensions.some(dimension => dimension.kind === "WALL_LENGTH"));
+  assert.ok(storeyDimensions.some(dimension => dimension.kind === "ROOM_EDGE"));
+  assert.ok(storeyDimensions.some(dimension => dimension.kind === "OPENING_WIDTH"));
+  const expectedLabels = [
+    ...drawingDocument.building.dimensions,
+    ...storeyDimensions
+  ].map(dimension => dimension.label);
+  const pdf = exporter.export({ drawingDocument, mode: "raw" }).buffer.toString("binary");
+  for (const label of expectedLabels) {
+    assert.ok(pdf.includes(label), `missing canonical dimension label: ${label}`);
+  }
 });
 
 test("supports A4, A3, A2 and A1 sheet sizes", () => {
@@ -111,4 +156,56 @@ test("rejects invalid input, page sizes, scales and storeys", () => {
   assert.throws(() => exporter.export({ model, geometry, pageSize: "A0" }), /AFRICAD_ARCH_PDF_PAGE_SIZE_UNSUPPORTED/);
   assert.throws(() => exporter.export({ model, geometry, scale: 0 }), /AFRICAD_ARCH_PDF_SCALE_INVALID/);
   assert.throws(() => exporter.export({ model, geometry, storeyId: "missing" }), /AFRICAD_ARCH_PDF_STOREY_NOT_FOUND/);
+});
+
+test("derives the canonical modelHash when no drawing document is supplied", () => {
+  const revision = "R7";
+  const canonicalModel = { ...model, revision };
+  const modelHash = modelHashOf(canonicalModel, revision);
+  const drawingDocument = createAfriCADDrawingDocument({ model: canonicalModel, geometry, revision, modelHash });
+  const generatedAt = "2026-12-21T12:30:00.000Z";
+  assert.equal(
+    exporter.export({ model: canonicalModel, geometry, generatedAt }).buffer.toString("binary"),
+    exporter.export({ model: canonicalModel, geometry, drawingDocument, generatedAt }).buffer.toString("binary")
+  );
+});
+
+
+test("rejects stale or mixed-revision drawing documents", () => {
+  const goodHash = modelHashOf(model, "R8");
+  const drawingDocument = createAfriCADDrawingDocument({ model, geometry, revision: "R8", modelHash: goodHash });
+  assert.throws(() => exporter.export({ model, geometry, drawingDocument: { ...drawingDocument, modelHash: "e".repeat(64) } }), /AFRICAD_ARCH_PDF_DRAWING_DOCUMENT_INVALID/);
+  assert.throws(() => exporter.export({ model, geometry, drawingDocument: { ...drawingDocument, revision: "R9" } }), /AFRICAD_ARCH_PDF_DRAWING_DOCUMENT_INVALID/);
+  // model revision mismatch rejects
+  assert.throws(() => exporter.export({ model: { ...model, revision: "R9" }, geometry, drawingDocument }), /AFRICAD_ARCH_PDF_DRAWING_DOCUMENT_INVALID/);
+});
+
+test("accepts PDF revision override only when it matches document/model canonical hash", () => {
+  // Model R1, caller requests revision R2: must generate canonical R2 doc and NOT relabel R1 doc.
+  const r2 = exporter.export({ model, geometry, revision: "R2", generatedAt: "2026-01-01T00:00:00.000Z" });
+  const canonicalR2Doc = createAfriCADDrawingDocument({
+    model: { ...model, revision: "R2" }, geometry, revision: "R2", modelHash: modelHashOf({ ...model, revision: "R2" }, "R2")
+  });
+  const fromDoc = exporter.export({ model: { ...model, revision: "R2" }, geometry, drawingDocument: canonicalR2Doc, revision: "R2", generatedAt: "2026-01-01T00:00:00.000Z" });
+  assert.equal(r2.buffer.toString("binary"), fromDoc.buffer.toString("binary"));
+
+  // Stale R1 document must NOT be accepted just because caller asked for R2
+  const staleR1Doc = createAfriCADDrawingDocument({ model, geometry, revision: "R1", modelHash: modelHashOf(model, "R1") });
+  assert.throws(() => exporter.export({ model, geometry, drawingDocument: staleR1Doc, revision: "R2" }), /AFRICAD_ARCH_PDF_DRAWING_DOCUMENT_INVALID/);
+});
+
+test("rejects malformed drawing documents safely", () => {
+  assert.throws(() => exporter.export({ drawingDocument: {} }), /AFRICAD_ARCH_PDF_DRAWING_DOCUMENT_INVALID/);
+  assert.throws(() => exporter.export({ drawingDocument: { schema: "AfriCADDrawingDocument" } }), /AFRICAD_ARCH_PDF_DRAWING_DOCUMENT_INVALID/);
+  assert.throws(() => exporter.export({ drawingDocument: { schema: "AfriCADDrawingDocument", schemaVersion: 1, units: "mm", revision: "R1", modelHash: "ZZ".repeat(32), site: {width:1,depth:1}, building: { footprint: [{x:0,y:0},{x:1,y:0},{x:1,y:1}], dimensions: [] }, storeys: [] } }), /AFRICAD_ARCH_PDF_DRAWING_DOCUMENT_INVALID/);
+});
+
+test("handles missing/blank/non-string revisions safely on generation path", () => {
+  assert.throws(() => exporter.export({ model: { ...model, revision: " " }, geometry }), /AFRICAD_ARCH_PDF_DRAWING_DOCUMENT_INVALID/);
+  assert.throws(() => exporter.export({ model: { ...model, revision: [] }, geometry }), /AFRICAD_ARCH_PDF_DRAWING_DOCUMENT_INVALID/);
+  const noRev = { ...model }; delete noRev.revision;
+  const out = exporter.export({ model: noRev, geometry, generatedAt: "2026-01-01T00:00:00.000Z" });
+  const doc = createAfriCADDrawingDocument({ model: noRev, geometry, revision: "1", modelHash: modelHashOf(noRev, "1") });
+  const fromDoc = exporter.export({ model: noRev, geometry, drawingDocument: doc, revision: "1", generatedAt: "2026-01-01T00:00:00.000Z" });
+  assert.equal(out.buffer.toString("binary"), fromDoc.buffer.toString("binary"));
 });

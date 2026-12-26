@@ -65,6 +65,8 @@ test("generates perimeter and internal walls while preserving the open-plan boun
   assert.ok(internal.length > 0);
   assert.ok(perimeter.every(wall => wall.thickness === 225 && wall.height === 3000));
   assert.ok(internal.every(wall => wall.thickness === 150 && wall.height === 3000));
+  assert.ok(perimeter.every(wall => wall.classification === "EXTERNAL"));
+  assert.ok(internal.every(wall => wall.classification === "INTERNAL"));
 
   const boundaryKey = (start, end) => [start, end]
     .map(point => `${point.x},${point.y}`).sort().join("|");
@@ -79,6 +81,25 @@ test("generates perimeter and internal walls while preserving the open-plan boun
   for (const key of livingDiningBoundaries) {
     assert.ok(!walls.some(wall => boundaryKey(wall.start, wall.end) === key));
   }
+});
+
+test("classifies every generated wall as external or internal in the canonical model", () => {
+  const spec = specification();
+  spec.constructionProfile = {
+    exteriorWallThicknessMm: 250,
+    internalWallThicknessMm: 120,
+    storeyHeightMm: 3000,
+    entranceDoorHeightMm: 2100
+  };
+  const result = adapter.convert(spec, variants().variants[0]);
+  const walls = result.model.storeys[0].walls;
+  assert.ok(walls.every(wall => ["EXTERNAL", "INTERNAL"].includes(wall.classification)));
+  assert.deepEqual(
+    walls.filter(wall => wall.classification === "EXTERNAL").map(wall => wall.thickness),
+    [250, 250, 250, 250]
+  );
+  assert.ok(walls.filter(wall => wall.classification === "INTERNAL")
+    .every(wall => wall.thickness === 120));
 });
 
 test("creates the configured main entrance door opening", () => {

@@ -1,8 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createAfriCADBuildingModel } from "../model/AfriCADBuildingModel.js";
 import { createAfriCAD2DGeometryEngine } from "../geometry/AfriCAD2DGeometryEngine.js";
 import { exportAfriCADToDxf } from "./AfriCADDxfExporter.js";
+import { createAfriCADDrawingDocument } from "../drawing/AfriCADDrawingDocument.js";
+
+const sha256 = value => createHash("sha256").update(value).digest("hex");
+const modelHashOf = (model, revision = model.revision ?? "1") =>
+  sha256(JSON.stringify({ ...model, revision: String(revision) }));
 
 const makeInput = (orientation = 0) => {
   const model = createAfriCADBuildingModel({
@@ -97,6 +103,67 @@ test("rejects invalid inputs and unsupported modes", () => {
   );
 });
 
+test("exports directly from a supplied shared drawing document", () => {
+  const { model, geometry } = makeInput();
+  const drawingDocument = createAfriCADDrawingDocument({
+    model, geometry, revision: "DXF-SHARED-R3",
+    modelHash: modelHashOf(model, "DXF-SHARED-R3")
+  });
+  const dxf = exportAfriCADToDxf({ drawingDocument });
+  assert.match(dxf, /Living Room/);
+  assert.match(dxf, /8\.00 m/);
+  assert.match(dxf, /2\nA-DIMS\n/);
+});
+
+test("uses supplied drawing document labels and dimensions as authoritative", () => {
+  const { model, geometry } = makeInput();
+  const drawingDocument = structuredClone(createAfriCADDrawingDocument({
+    model, geometry, modelHash: modelHashOf(model)
+  }));
+  drawingDocument.storeys[0].rooms[0].name = "Shared Document Room";
+  drawingDocument.storeys[0].rooms[0].label.position = { x: 4321, y: 5678 };
+  drawingDocument.building.dimensions[0].label = "SHARED 10.00 m";
+  drawingDocument.storeys[0].dimensions[0].label = "SHARED STOREY DIMENSION 5.00 m";
+  const dxf = exportAfriCADToDxf({ drawingDocument });
+  assert.match(dxf, /Shared Document Room/);
+  assert.match(dxf, /SHARED 10\.00 m/);
+  assert.match(dxf, /SHARED STOREY DIMENSION 5\.00 m/);
+  assert.match(dxf, /10\n4321\n20\n5678/);
+});
+
+test("exports valid zero-clearance dimensions from the shared drawing document", () => {
+  const { model, geometry } = makeInput();
+  const drawingDocument = structuredClone(
+    createAfriCADDrawingDocument({ model, geometry, modelHash: modelHashOf(model) })
+  );
+  const clearance = drawingDocument.building.dimensions.find(
+    dimension => dimension.kind === "SITE_CLEARANCE"
+  );
+  clearance.witnessEnd = structuredClone(clearance.witnessStart);
+  clearance.start = structuredClone(clearance.witnessStart);
+  clearance.end = structuredClone(clearance.witnessStart);
+  clearance.labelAnchor = structuredClone(clearance.witnessStart);
+  clearance.lengthMm = 0;
+  clearance.label = "0.00 m";
+  const dxf = exportAfriCADToDxf({ drawingDocument });
+  assert.match(dxf, /0\.00 m/);
+});
+
+test("rejects invalid supplied shared drawing documents", () => {
+  assert.throws(
+    () => exportAfriCADToDxf({ drawingDocument: { schema: "Invalid" } }),
+    /AFRICAD_DXF_DRAWING_DOCUMENT_INVALID/
+  );
+});
+
+test("derives the canonical modelHash when no drawing document is supplied", () => {
+  const { model, geometry } = makeInput();
+  const revision = String(model.revision ?? "1");
+  const modelHash = modelHashOf(model, revision);
+  const drawingDocument = createAfriCADDrawingDocument({ model, geometry, revision, modelHash });
+  assert.equal(exportAfriCADToDxf({ model, geometry }), exportAfriCADToDxf({ drawingDocument }));
+});
+
 test("exports half-wall and decorative partitions on a separate DXF layer", () => {
   for (const [type, color] of [
     ["HALF_WALL_DEMARCATION", "6"],
@@ -159,4 +226,46 @@ test("writes unique document-wide handles and valid ownership references", () =>
   const handseed = dxf.match(/9\n\$HANDSEED\n5\n([0-9A-F]+)/)?.[1];
   assert.ok(handseed, "HANDSEED must exist");
   assert.ok(parseInt(handseed, 16) > Math.max(...handles.map(h => parseInt(h, 16))), "HANDSEED must exceed all allocated handles");
+});
+
+
+test("rejects stale or mixed-revision drawing documents", () => {
+  const { model, geometry } = makeInput();
+  const goodHash = modelHashOf(model, "R8");
+  const drawingDocument = createAfriCADDrawingDocument({ model, geometry, revision: "R8", modelHash: goodHash });
+  assert.throws(() => exportAfriCADToDxf({ model, geometry, drawingDocument: { ...drawingDocument, modelHash: "e".repeat(64) } }), /AFRICAD_DXF_DRAWING_DOCUMENT_INVALID/);
+  assert.throws(() => exportAfriCADToDxf({ model, geometry, drawingDocument: { ...drawingDocument, revision: "R9" } }), /AFRICAD_DXF_DRAWING_DOCUMENT_INVALID/);
+  // model revision mismatch (no explicit override) must reject
+  assert.throws(() => exportAfriCADToDxf({ model: { ...model, revision: "R9" }, geometry, drawingDocument }), /AFRICAD_DXF_DRAWING_DOCUMENT_INVALID/);
+});
+
+test("exports from valid document-only drawing without model/geometry", () => {
+  const { model, geometry } = makeInput();
+  const revision = "DOC-ONLY-2";
+  const modelHash = modelHashOf(model, revision);
+  const drawingDocument = createAfriCADDrawingDocument({ model, geometry, revision, modelHash });
+  const dxf = exportAfriCADToDxf({ drawingDocument });
+  assert.match(dxf, /Living Room/);
+  assert.equal(dxf, exportAfriCADToDxf({ model: { ...model, revision }, geometry, drawingDocument }));
+});
+
+test("rejects malformed drawing documents safely", () => {
+  assert.throws(() => exportAfriCADToDxf({ drawingDocument: {} }), /AFRICAD_DXF_DRAWING_DOCUMENT_INVALID/);
+  assert.throws(() => exportAfriCADToDxf({ drawingDocument: { schema: "AfriCADDrawingDocument", schemaVersion: 1, units: "mm", revision: "", modelHash: "a".repeat(64), site: {}, building: { footprint: [], dimensions: [] }, storeys: [] } }), /AFRICAD_DXF_DRAWING_DOCUMENT_INVALID/);
+  assert.throws(() => exportAfriCADToDxf({ drawingDocument: { schema: "AfriCADDrawingDocument", schemaVersion: 2, units: "mm", revision: "R1", modelHash: "a".repeat(64), site: {}, building: { footprint: [], dimensions: [] }, storeys: [] } }), /AFRICAD_DXF_DRAWING_DOCUMENT_INVALID/);
+});
+
+test("handles missing/blank/non-string revisions safely on generation path", () => {
+  const { model, geometry } = makeInput();
+  assert.throws(() => exportAfriCADToDxf({ model: { ...model, revision: "  " }, geometry }), /AFRICAD_DXF_DRAWING_DOCUMENT_INVALID/);
+  assert.throws(() => exportAfriCADToDxf({ model: { ...model, revision: {} }, geometry }), /AFRICAD_DXF_DRAWING_DOCUMENT_INVALID/);
+  // missing/null revision falls back to "1" deterministically
+  const noRev = { ...model }; delete noRev.revision;
+  const dxf = exportAfriCADToDxf({ model: noRev, geometry });
+  const doc = createAfriCADDrawingDocument({ model: noRev, geometry, revision: "1", modelHash: modelHashOf(noRev, "1") });
+  assert.equal(dxf, exportAfriCADToDxf({ drawingDocument: doc }));
+  const nullRev = { ...model, revision: null };
+  const dxfNull = exportAfriCADToDxf({ model: nullRev, geometry });
+  const docNull = createAfriCADDrawingDocument({ model: nullRev, geometry, revision: "1", modelHash: modelHashOf(nullRev, "1") });
+  assert.equal(dxfNull, exportAfriCADToDxf({ drawingDocument: docNull }));
 });

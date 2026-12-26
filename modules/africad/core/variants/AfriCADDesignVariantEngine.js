@@ -70,7 +70,7 @@ export function createAfriCADDesignVariantEngine({
     const requestedCount = options.variantCount ?? specification.preferences.variantCount ?? 4;
     const baseSeed = options.seed ?? specification.preferences.seed ?? 1001;
 
-    if (!Number.isInteger(requestedCount) || requestedCount < 1 || requestedCount > 12) {
+    if (!Number.isInteger(requestedCount) || requestedCount < 1 || requestedCount > 100) {
       fail("AFRICAD_VARIANT_COUNT_INVALID");
     }
     if (!Number.isSafeInteger(baseSeed) || baseSeed < 0) {

@@ -7,6 +7,33 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createAfriCADProjectPackagePipeline } from "./AfriCADProjectPackagePipeline.js";
 import { MISSING_DELIVERABLES } from "../export/AfriCADProjectZipExporter.js";
+import { ELEVATION_SHEET_ORDER } from "../drawing/AfriCADDrawingRegister.js";
+import { ROOF_DRAWING_REGISTER_PATH } from "../drawing/AfriCADRoofDrawingRegister.js";
+import {
+  ROOF_3D_DRAWING_ID,
+  ROOF_3D_REGISTER_PATH,
+  ROOF_3D_REPRESENTATION,
+  ROOF_3D_SVG_PATH
+} from "../drawing/AfriCADRoof3DDrawingRegister.js";
+import { createAfriCADElevationPdfExporter } from "../export/AfriCADElevationPdfExporter.js";
+import { createAfriCADDrawingDocument } from "../drawing/AfriCADDrawingDocument.js";
+import { createAfriCAD2DGeometryEngine } from "../geometry/AfriCAD2DGeometryEngine.js";
+import { createAfriCAD3DGeometryEngine } from "../geometry/AfriCAD3DGeometryEngine.js";
+import { createAfriCADRoofPlanSvgRenderer } from "../rendering/AfriCADRoofPlanSvgRenderer.js";
+import {
+  AFRICAD_ROOF_3D_PROJECTION,
+  createAfriCADRoof3DSvgRenderer
+} from "../rendering/AfriCADRoof3DSvgRenderer.js";
+
+const ELEVATION_SVG_PATHS = ["FRONT", "REAR", "LEFT", "RIGHT"].flatMap(facade =>
+  ["raw", "finished"].map(mode => `02_CAD_DRAWINGS/elevation-${facade}-2D-${mode}.svg`)
+);
+const ELEVATION_PDF_PATH = "01_ARCHITECTURAL_PDF/elevation-sheets.pdf";
+const DRAWING_REGISTER_PATH = "08_PROJECT_DOCUMENTATION/Drawing_Register.json";
+const ROOF_DRAWING_PATHS = [
+  "02_CAD_DRAWINGS/roof-plan-raw.svg",
+  "02_CAD_DRAWINGS/roof-plan-finished.svg"
+];
 
 const sha256 = value => createHash("sha256").update(value).digest("hex");
 
@@ -67,7 +94,15 @@ test("generates the contract project package from the canonical Oyo design pipel
       "01_ARCHITECTURAL_PDF/architecture-report.json",
       "02_CAD_DRAWINGS/floor-plan-finished.svg",
       "02_CAD_DRAWINGS/floor-plan-raw.svg",
+      "02_CAD_DRAWINGS/roof-plan.svg",
+      ...ROOF_DRAWING_PATHS,
+      ROOF_3D_SVG_PATH,
       "02_CAD_DRAWINGS/floor-plan.dxf",
+      ELEVATION_PDF_PATH,
+      ...ELEVATION_SVG_PATHS,
+      DRAWING_REGISTER_PATH,
+      ROOF_DRAWING_REGISTER_PATH,
+      ROOF_3D_REGISTER_PATH,
       "03_STRUCTURAL_PDF_AND_CAD/README.txt",
       "04_PLUMBING_AND_DRAINAGE/README.txt",
       "05_ELECTRICAL/README.txt",
@@ -106,6 +141,16 @@ test("generates the contract project package from the canonical Oyo design pipel
     assert.equal(model.storeys.reduce((sum, storey) => sum + storey.rooms.length, 0), 11);
     assert.equal(sha256(modelRaw), result.modelHash);
 
+    const finishedSvg = readEntry("02_CAD_DRAWINGS/floor-plan-finished.svg").toString();
+    const rawSvg = readEntry("02_CAD_DRAWINGS/floor-plan-raw.svg").toString();
+    const architecturalDxf = readEntry("02_CAD_DRAWINGS/floor-plan.dxf").toString();
+    const architecturalPdfBytes = readEntry("01_ARCHITECTURAL_PDF/architectural-floor-plan.pdf");
+    assert.ok(finishedSvg.includes("Living Room"), "finished SVG must contain shared room geometry");
+    assert.ok(rawSvg.includes("Living Room"), "raw SVG must contain shared room geometry");
+    assert.match(architecturalDxf, /Living Room/);
+    assert.match(architecturalDxf, /15\.00 m/);
+    assert.match(architecturalDxf, /12\.00 m/);
+    assert.ok(architecturalPdfBytes.toString("latin1").startsWith("%PDF-1.4"));
     const architectureReport = readJson("01_ARCHITECTURAL_PDF/architecture-report.json");
     assert.equal(architectureReport.revision, revision);
     assert.equal(architectureReport.source.modelRevision, revision);
@@ -143,6 +188,274 @@ test("generates the contract project package from the canonical Oyo design pipel
     assert.equal(canonicalEntry.status, "UNVERIFIED");
     assert.equal(canonicalEntry.hash, result.modelHash);
     assert.equal(canonicalEntry.revision, revision);
+
+    // Stage 4: all 12 elevation sheets registered, ordered and bound to the canonical revision/hash.
+    const drawingRegister = readJson(DRAWING_REGISTER_PATH);
+    assert.equal(drawingRegister.status, "UNVERIFIED");
+    assert.equal(drawingRegister.modelRevision, revision);
+    assert.equal(drawingRegister.modelHash, result.modelHash);
+    assert.equal(drawingRegister.sheetCount, 12);
+    assert.equal(drawingRegister.scaleLabel, "1:100");
+    assert.equal(drawingRegister.units, "mm");
+    assert.deepEqual(drawingRegister.order, ELEVATION_SHEET_ORDER);
+    assert.deepEqual(result.drawingSheetOrder, ELEVATION_SHEET_ORDER);
+    assert.equal(result.drawingSheetCount, 12);
+    assert.equal(result.drawingRegisterPath, DRAWING_REGISTER_PATH);
+    assert.equal(result.elevationPdfHash, sha256(readEntry(ELEVATION_PDF_PATH)));
+    assert.equal(drawingRegister.elevationPdfHash, result.elevationPdfHash);
+    for (const record of [manifest, register, status]) {
+      assert.equal(record.drawingSheetCount, 12);
+      assert.deepEqual(record.drawingSheetOrder, ELEVATION_SHEET_ORDER);
+      assert.equal(record.drawingRegisterPath, DRAWING_REGISTER_PATH);
+      assert.equal(record.elevationPdfHash, result.elevationPdfHash);
+      assert.equal(record.drawingStatus, "UNVERIFIED");
+      assert.ok(Array.isArray(record.unmodeledNotes) && record.unmodeledNotes.length > 0);
+    }
+    for (const [index, sheet] of drawingRegister.sheets.entries()) {
+      const [representation, facade] = ELEVATION_SHEET_ORDER[index].split(":");
+      assert.equal(sheet.sheet, index + 1);
+      assert.equal(sheet.page, index + 1);
+      assert.equal(sheet.facade, facade);
+      assert.equal(sheet.representation, representation);
+      assert.equal(sheet.modelRevision, revision);
+      assert.equal(sheet.modelHash, result.modelHash);
+      assert.equal(sheet.status, "UNVERIFIED");
+      assert.equal(sheet.verificationStatus, "UNVERIFIED");
+      assert.equal(sheet.scale, 100);
+      assert.equal(sheet.units, "mm");
+      assert.ok(sheet.unmodeledNotes.length > 0);
+      const entry = sheet.svgPath
+        ? register.entries.find(item => item.path === sheet.svgPath) : null;
+      if (sheet.svgPath) {
+        assert.ok(listing.includes(sheet.svgPath), `missing elevation SVG: ${sheet.svgPath}`);
+        const svg = readEntry(sheet.svgPath).toString();
+        assert.ok(svg.includes(`data-revision="${revision}"`));
+        assert.ok(svg.includes(`data-model-hash="${result.modelHash}"`));
+        assert.equal(sha256(readEntry(sheet.svgPath)), sheet.svgHash);
+        assert.ok(entry, `missing register entry for elevation SVG: ${sheet.svgPath}`);
+        assert.equal(entry.facade, facade);
+        assert.equal(entry.representation, representation);
+        assert.equal(entry.sheet, index + 1);
+        assert.equal(entry.page, index + 1);
+        assert.equal(entry.modelRevision, revision);
+        assert.equal(entry.modelHash, result.modelHash);
+        assert.equal(entry.verificationStatus, "UNVERIFIED");
+      } else {
+        assert.equal(representation, "3D");
+      }
+    }
+    const elevationPdfEntry = register.entries.find(item => item.path === ELEVATION_PDF_PATH);
+    assert.equal(elevationPdfEntry.sheetCount, 12);
+    assert.equal(elevationPdfEntry.hash, drawingRegister.elevationPdfHash);
+    assert.deepEqual(
+      elevationPdfEntry.sheets.map(item => `${item.representation}:${item.facade}`),
+      ELEVATION_SHEET_ORDER
+    );
+    for (const item of manifest.artifacts) {
+      const matching = register.entries.find(entry => entry.path === item.path);
+      assert.ok(matching, `manifest artifact missing from export register: ${item.path}`);
+      assert.equal(matching.hash, item.hash, `manifest/register hash mismatch: ${item.path}`);
+      assert.equal(matching.bytes, item.bytes, `manifest/register byte mismatch: ${item.path}`);
+    }
+    const elevationPdfRaw = readEntry(ELEVATION_PDF_PATH).toString("binary");
+    assert.match(elevationPdfRaw, /\/Count 12/);
+    const markers = [...elevationPdfRaw.matchAll(/% SHEET=(\d+) FACADE=(\w+) SIDE=(\w+) REPRESENTATION=(\w+) REV=([^\s]+) HASH=([^\s]+)/g)];
+    assert.equal(markers.length, 12);
+    assert.deepEqual(markers.map(item => `${item[4]}:${item[2]}`), ELEVATION_SHEET_ORDER);
+    for (const marker of markers) {
+      assert.equal(marker[5], revision);
+      assert.equal(marker[6], result.modelHash);
+    }
+
+    // Phase 2: legacy roof-plan.svg remains byte-identical to the default renderer invocation,
+    // while the new raw/finished roof SVGs and their separate register bind exact bytes.
+    const roofDrawingDocument = createAfriCADDrawingDocument({
+      model,
+      geometry: createAfriCAD2DGeometryEngine().generate(model),
+      geometry3D: createAfriCAD3DGeometryEngine().generate(model),
+      revision,
+      modelHash: result.modelHash
+    });
+    const roofRenderer = createAfriCADRoofPlanSvgRenderer();
+    const legacyRoofSvg = readEntry("02_CAD_DRAWINGS/roof-plan.svg").toString();
+    assert.equal(legacyRoofSvg, roofRenderer.render({ drawingDocument: roofDrawingDocument }));
+    assert.match(legacyRoofSvg, /data-mode="finished"/);
+    assert.doesNotMatch(legacyRoofSvg, /data-layer="A-DIMS"/);
+    const roofSvgs = Object.fromEntries(ROOF_DRAWING_PATHS.map(path =>
+      [path.split("/").pop(), readEntry(path).toString()]));
+    assert.equal(roofSvgs["roof-plan-raw.svg"],
+      roofRenderer.render({ drawingDocument: roofDrawingDocument, mode: "raw" }));
+    assert.equal(roofSvgs["roof-plan-finished.svg"],
+      roofRenderer.render({ drawingDocument: roofDrawingDocument, mode: "finished" }));
+    assert.match(roofSvgs["roof-plan-raw.svg"], /data-mode="raw"/);
+    assert.match(roofSvgs["roof-plan-raw.svg"], /data-layer="A-DIMS"/);
+    assert.match(roofSvgs["roof-plan-finished.svg"], /data-mode="finished"/);
+    assert.doesNotMatch(roofSvgs["roof-plan-finished.svg"], /data-layer="A-DIMS"/);
+    for (const svg of Object.values(roofSvgs)) {
+      assert.ok(svg.includes(`data-revision="${revision}"`));
+      assert.ok(svg.includes(`data-model-hash="${result.modelHash}"`));
+    }
+
+    const roofDrawingRegister = readJson(ROOF_DRAWING_REGISTER_PATH);
+    assert.equal(roofDrawingRegister.schemaVersion, 1);
+    assert.equal(roofDrawingRegister.packageType, "AFRICAD_ROOF_DRAWING_REGISTER");
+    assert.equal(roofDrawingRegister.status, "UNVERIFIED");
+    assert.equal(roofDrawingRegister.modelRevision, revision);
+    assert.equal(roofDrawingRegister.modelHash, result.modelHash);
+    assert.equal(roofDrawingRegister.drawingCount, 2);
+    assert.deepEqual(roofDrawingRegister.order, ["raw", "finished"]);
+    assert.deepEqual(roofDrawingRegister.artifactPaths, ROOF_DRAWING_PATHS);
+    for (const [index, mode] of ["raw", "finished"].entries()) {
+      const entry = roofDrawingRegister.drawings[index];
+      const name = ROOF_DRAWING_PATHS[index].split("/").pop();
+      const svgBytes = readEntry(ROOF_DRAWING_PATHS[index]);
+      assert.equal(entry.mode, mode);
+      assert.equal(entry.svgPath, ROOF_DRAWING_PATHS[index]);
+      assert.equal(entry.svgHash, sha256(svgBytes));
+      assert.equal(entry.svgBytes, svgBytes.length);
+      assert.equal(entry.modelRevision, revision);
+      assert.equal(entry.modelHash, result.modelHash);
+      const exportEntry = register.entries.find(item => item.path === entry.svgPath);
+      assert.equal(exportEntry.hash, entry.svgHash);
+      assert.equal(exportEntry.bytes, entry.svgBytes);
+      assert.equal(exportEntry.drawingKind, "ROOF_PLAN_SVG");
+      assert.equal(exportEntry.mode, mode);
+      assert.equal(exportEntry.representation, mode === "raw" ? "2D_RAW" : "2D_FINISHED");
+      assert.equal(exportEntry.modelHash, result.modelHash);
+      const manifestEntry = manifest.artifacts.find(item => item.path === entry.svgPath);
+      assert.equal(manifestEntry.hash, entry.svgHash);
+      assert.equal(manifestEntry.bytes, entry.svgBytes);
+      assert.equal(roofSvgs[name].length, entry.svgBytes);
+    }
+    assert.equal(result.roofDrawingRegisterPath, ROOF_DRAWING_REGISTER_PATH);
+    assert.equal(result.roofDrawingRegisterHash, sha256(readEntry(ROOF_DRAWING_REGISTER_PATH)));
+    assert.equal(result.roofPlanRawHash, roofDrawingRegister.drawings[0].svgHash);
+    assert.equal(result.roofPlanFinishedHash, roofDrawingRegister.drawings[1].svgHash);
+    for (const record of [manifest, register, status]) {
+      assert.equal(record.roofDrawingRegisterPath, ROOF_DRAWING_REGISTER_PATH);
+      assert.equal(record.roofDrawingRegisterHash, sha256(readEntry(ROOF_DRAWING_REGISTER_PATH)));
+      assert.equal(record.roofPlanRawPath, ROOF_DRAWING_PATHS[0]);
+      assert.equal(record.roofPlanRawHash, roofDrawingRegister.drawings[0].svgHash);
+      assert.equal(record.roofPlanFinishedPath, ROOF_DRAWING_PATHS[1]);
+      assert.equal(record.roofPlanFinishedHash, roofDrawingRegister.drawings[1].svgHash);
+      assert.equal(record.roofDrawingStatus, "UNVERIFIED");
+    }
+    assert.equal(register.entries.find(item => item.path === ROOF_DRAWING_REGISTER_PATH).hash,
+      sha256(readEntry(ROOF_DRAWING_REGISTER_PATH)));
+    assert.equal(drawingRegister.sheetCount, 12);
+    assert.equal(drawingRegister.elevationPdfHash, sha256(readEntry(ELEVATION_PDF_PATH)));
+    assert.equal(result.elevationPdfHash, drawingRegister.elevationPdfHash);
+
+    // Phase 3A: canonical 3D roof SVG and separate 3D roof drawing register bind exact bytes
+    // while preserving the two-entry 2D roof register and all 12 elevation sheets.
+    assert.ok(!listing.some(path => path.toLowerCase().includes("roof") && path.toLowerCase().endsWith(".pdf")),
+      "no roof PDF should be generated in Phase 3A");
+    const expectedRoof3DSvg = createAfriCADRoof3DSvgRenderer().render({ drawingDocument: roofDrawingDocument });
+    const roof3DSvgBytes = readEntry(ROOF_3D_SVG_PATH);
+    const roof3DSvg = roof3DSvgBytes.toString();
+    assert.equal(roof3DSvg, expectedRoof3DSvg);
+    assert.ok(roof3DSvg.includes(`data-drawing="${ROOF_3D_DRAWING_ID}"`));
+    assert.ok(roof3DSvg.includes('data-mode="3d"'));
+    assert.ok(roof3DSvg.includes(`data-representation="${ROOF_3D_REPRESENTATION}"`));
+    assert.ok(roof3DSvg.includes(`data-projection="${AFRICAD_ROOF_3D_PROJECTION.id}"`));
+    assert.ok(roof3DSvg.includes('data-units="mm"'));
+    assert.ok(roof3DSvg.includes(`data-revision="${revision}"`));
+    assert.ok(roof3DSvg.includes(`data-model-hash="${result.modelHash}"`));
+    assert.ok(roof3DSvg.includes(`data-face-count="${roofDrawingDocument.roof.faces.length}"`));
+
+    const roof3DRegisterBytes = readEntry(ROOF_3D_REGISTER_PATH);
+    const roof3DRegisterHash = sha256(roof3DRegisterBytes);
+    const roof3DDrawingRegister = readJson(ROOF_3D_REGISTER_PATH);
+    assert.equal(roof3DDrawingRegister.schemaVersion, 1);
+    assert.equal(roof3DDrawingRegister.packageType, "AFRICAD_ROOF_3D_DRAWING_REGISTER");
+    assert.equal(roof3DDrawingRegister.id, ROOF_3D_DRAWING_ID);
+    assert.equal(roof3DDrawingRegister.drawingId, ROOF_3D_DRAWING_ID);
+    assert.equal(roof3DDrawingRegister.status, "UNVERIFIED");
+    assert.equal(roof3DDrawingRegister.revision, revision);
+    assert.equal(roof3DDrawingRegister.modelRevision, revision);
+    assert.equal(roof3DDrawingRegister.modelHash, result.modelHash);
+    assert.equal(roof3DDrawingRegister.roofType, roofDrawingDocument.roof.type);
+    assert.equal(roof3DDrawingRegister.roofPitch, roofDrawingDocument.roof.pitch ?? null);
+    assert.equal(roof3DDrawingRegister.roofFaceCount, roofDrawingDocument.roof.faces.length);
+    assert.equal(roof3DDrawingRegister.projection, AFRICAD_ROOF_3D_PROJECTION.id);
+    assert.equal(roof3DDrawingRegister.units, "mm");
+    assert.equal(roof3DDrawingRegister.drawingCount, 1);
+    assert.deepEqual(roof3DDrawingRegister.order, [ROOF_3D_DRAWING_ID]);
+    assert.deepEqual(roof3DDrawingRegister.artifactPaths, [ROOF_3D_SVG_PATH]);
+    assert.equal(roof3DDrawingRegister.drawings.length, 1);
+
+    const roof3DEntry = roof3DDrawingRegister.drawings[0];
+    assert.equal(roof3DEntry.id, ROOF_3D_DRAWING_ID);
+    assert.equal(roof3DEntry.drawingId, ROOF_3D_DRAWING_ID);
+    assert.equal(roof3DEntry.mode, "3d");
+    assert.equal(roof3DEntry.representation, ROOF_3D_REPRESENTATION);
+    assert.equal(roof3DEntry.drawingKind, "ROOF_3D_SVG");
+    assert.equal(roof3DEntry.svgPath, ROOF_3D_SVG_PATH);
+    assert.equal(roof3DEntry.svgHash, sha256(roof3DSvgBytes));
+    assert.equal(roof3DEntry.svgBytes, roof3DSvgBytes.length);
+    assert.equal(roof3DEntry.revision, revision);
+    assert.equal(roof3DEntry.modelRevision, revision);
+    assert.equal(roof3DEntry.modelHash, result.modelHash);
+    assert.equal(roof3DEntry.status, "UNVERIFIED");
+    assert.equal(roof3DEntry.verificationStatus, "UNVERIFIED");
+    assert.equal(roof3DEntry.units, "mm");
+    assert.equal(roof3DEntry.projection, AFRICAD_ROOF_3D_PROJECTION.id);
+    assert.equal(roof3DEntry.faceCount, roofDrawingDocument.roof.faces.length);
+
+    assert.equal(result.roof3DDrawingId, ROOF_3D_DRAWING_ID);
+    assert.equal(result.roof3DDrawingRegisterPath, ROOF_3D_REGISTER_PATH);
+    assert.equal(result.roof3DDrawingRegisterHash, roof3DRegisterHash);
+    assert.equal(result.roof3DSvgPath, ROOF_3D_SVG_PATH);
+    assert.equal(result.roof3DSvgHash, roof3DEntry.svgHash);
+    assert.equal(result.roof3DSvgBytes, roof3DEntry.svgBytes);
+
+    for (const record of [manifest, register, status]) {
+      assert.equal(record.roof3DDrawingId, ROOF_3D_DRAWING_ID);
+      assert.equal(record.roof3DDrawingRegisterPath, ROOF_3D_REGISTER_PATH);
+      assert.equal(record.roof3DDrawingRegisterHash, roof3DRegisterHash);
+      assert.equal(record.roof3DSvgPath, ROOF_3D_SVG_PATH);
+      assert.equal(record.roof3DSvgHash, roof3DEntry.svgHash);
+      assert.equal(record.roof3DSvgBytes, roof3DEntry.svgBytes);
+      assert.equal(record.roof3DStatus, "UNVERIFIED");
+    }
+
+    const roof3DSvgExportEntry = register.entries.find(item => item.path === ROOF_3D_SVG_PATH);
+    assert.equal(roof3DSvgExportEntry.hash, roof3DEntry.svgHash);
+    assert.equal(roof3DSvgExportEntry.bytes, roof3DEntry.svgBytes);
+    assert.equal(roof3DSvgExportEntry.revision, revision);
+    assert.equal(roof3DSvgExportEntry.status, "UNVERIFIED");
+    assert.equal(roof3DSvgExportEntry.verificationStatus, "UNVERIFIED");
+    assert.equal(roof3DSvgExportEntry.drawingKind, "ROOF_3D_SVG");
+    assert.equal(roof3DSvgExportEntry.id, ROOF_3D_DRAWING_ID);
+    assert.equal(roof3DSvgExportEntry.drawingId, ROOF_3D_DRAWING_ID);
+    assert.equal(roof3DSvgExportEntry.representation, ROOF_3D_REPRESENTATION);
+    assert.equal(roof3DSvgExportEntry.projection, AFRICAD_ROOF_3D_PROJECTION.id);
+    assert.equal(roof3DSvgExportEntry.faceCount, roofDrawingDocument.roof.faces.length);
+    assert.equal(roof3DSvgExportEntry.units, "mm");
+    assert.equal(roof3DSvgExportEntry.modelRevision, revision);
+    assert.equal(roof3DSvgExportEntry.modelHash, result.modelHash);
+    assert.equal(roof3DSvgExportEntry.svgHash, roof3DEntry.svgHash);
+    assert.equal(roof3DSvgExportEntry.svgBytes, roof3DEntry.svgBytes);
+    assert.equal(roof3DSvgExportEntry.roof3DDrawingRegisterPath, ROOF_3D_REGISTER_PATH);
+
+    const roof3DSvgManifestEntry = manifest.artifacts.find(item => item.path === ROOF_3D_SVG_PATH);
+    assert.equal(roof3DSvgManifestEntry.hash, roof3DEntry.svgHash);
+    assert.equal(roof3DSvgManifestEntry.bytes, roof3DEntry.svgBytes);
+
+    const roof3DRegisterExportEntry = register.entries.find(item => item.path === ROOF_3D_REGISTER_PATH);
+    assert.equal(roof3DRegisterExportEntry.hash, roof3DRegisterHash);
+    assert.equal(roof3DRegisterExportEntry.bytes, roof3DRegisterBytes.length);
+    assert.equal(roof3DRegisterExportEntry.status, "UNVERIFIED");
+    const roof3DRegisterManifestEntry = manifest.artifacts.find(item => item.path === ROOF_3D_REGISTER_PATH);
+    assert.equal(roof3DRegisterManifestEntry.hash, roof3DRegisterHash);
+    assert.equal(roof3DRegisterManifestEntry.bytes, roof3DRegisterBytes.length);
+
+    // 2D roof register and elevation register remain separate and intact.
+    assert.notEqual(ROOF_3D_REGISTER_PATH, ROOF_DRAWING_REGISTER_PATH);
+    assert.equal(roofDrawingRegister.drawingCount, 2);
+    assert.deepEqual(roofDrawingRegister.order, ["raw", "finished"]);
+    assert.equal(drawingRegister.sheetCount, 12);
+    assert.deepEqual(drawingRegister.order, ELEVATION_SHEET_ORDER);
 
     const missingByPath = new Map(
       register.entries.filter(item => item.status === "NOT_GENERATED").map(item => [item.path, item])
@@ -210,13 +523,123 @@ test("generates the contract project package from the canonical Oyo design pipel
     assert.ok(provenance.text.includes("No regulatory references are asserted: no source, edition, provision, legal effect or provenance record was resolved for this package."));
 
     const checksumLines = readEntry("checksums.sha256").toString().trim().split("\n");
+    const checksumPaths = new Set();
     for (const line of checksumLines) {
       const [hash, ...parts] = line.split("  ");
       const name = parts.join("  ");
       if (!name || name === "checksums.sha256") continue;
+      checksumPaths.add(name);
       assert.ok(listing.includes(name), `checksum entry not in ZIP: ${name}`);
       assert.equal(hash, sha256(readEntry(name)), `invalid checksum: ${name}`);
     }
+    assert.ok(checksumPaths.has(ROOF_3D_SVG_PATH), "checksums.sha256 missing 3D roof SVG");
+    assert.ok(checksumPaths.has(ROOF_3D_REGISTER_PATH), "checksums.sha256 missing 3D roof register");
+    assert.ok(checksumPaths.has(ROOF_DRAWING_REGISTER_PATH), "checksums.sha256 missing 2D roof register");
+    assert.ok(checksumPaths.has(DRAWING_REGISTER_PATH), "checksums.sha256 missing elevation register");
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("rejects mixed-revision elevation PDF and SVG artifacts", async () => {
+  const workspace = await mkdtemp(join(tmpdir(), "africad-package-revision-"));
+  const realExporter = createAfriCADElevationPdfExporter();
+  try {
+    await assert.rejects(
+      createAfriCADProjectPackagePipeline({
+        elevationPdfExporter: {
+          export(options) {
+            const result = realExporter.export(options);
+            return { ...result, revision: "OTHER", modelHash: "0".repeat(64) };
+          }
+        }
+      }).generate({ outputPath: join(workspace, "mixed-pdf.zip"), revision: "7" }),
+      /AFRICAD_PROJECT_PACKAGE_MIXED_REVISION/
+    );
+    await assert.rejects(
+      createAfriCADProjectPackagePipeline({
+        elevationSvgRenderer: {
+          render() { return '<svg data-drawing="elevation" data-revision="OTHER"/>'; }
+        }
+      }).generate({ outputPath: join(workspace, "mixed-svg.zip"), revision: "7" }),
+      /AFRICAD_PROJECT_PACKAGE_MIXED_REVISION/
+    );
+    const realRoofRenderer = createAfriCADRoofPlanSvgRenderer();
+    await assert.rejects(
+      createAfriCADProjectPackagePipeline({
+        roofPlanSvgRenderer: {
+          render(options) {
+            return options.mode === "raw"
+              ? '<svg data-drawing="roof-plan" data-mode="raw" data-revision="OTHER"/>'
+              : realRoofRenderer.render(options);
+          }
+        }
+      }).generate({ outputPath: join(workspace, "mixed-roof.zip"), revision: "7" }),
+      /AFRICAD_PROJECT_PACKAGE_MIXED_REVISION/
+    );
+    const realRoof3DRenderer = createAfriCADRoof3DSvgRenderer();
+    await assert.rejects(
+      createAfriCADProjectPackagePipeline({
+        roof3DSvgRenderer: {
+          render() {
+            return `<svg data-drawing="${ROOF_3D_DRAWING_ID}" data-representation="${ROOF_3D_REPRESENTATION}" data-revision="OTHER"/>`;
+          }
+        }
+      }).generate({ outputPath: join(workspace, "mixed-roof-3d-rev.zip"), revision: "7" }),
+      /AFRICAD_PROJECT_PACKAGE_MIXED_REVISION/
+    );
+    await assert.rejects(
+      createAfriCADProjectPackagePipeline({
+        roof3DSvgRenderer: {
+          render(options) {
+            return realRoof3DRenderer.render(options)
+              .replace(/data-model-hash="[a-f0-9]{64}"/, `data-model-hash="${"0".repeat(64)}"`);
+          }
+        }
+      }).generate({ outputPath: join(workspace, "mixed-roof-3d-hash.zip"), revision: "7" }),
+      /AFRICAD_PROJECT_PACKAGE_MIXED_REVISION/
+    );
+    await assert.rejects(
+      createAfriCADProjectPackagePipeline({
+        roof3DSvgRenderer: {
+          render(options) {
+            return realRoof3DRenderer.render(options).replace(/<polygon\b[^>]*\/>/, "");
+          }
+        }
+      }).generate({ outputPath: join(workspace, "mismatched-roof-3d.zip"), revision: "7" }),
+      /AFRICAD_ROOF_3D_REGISTER_SVG_MISMATCH/
+    );
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("regression guard: emits the architectural partition schedule when architectural-room-schedule is present", async () => {
+  const workspace = await mkdtemp(join(tmpdir(), "africad-package-partitions-"));
+  const outputPath = join(workspace, "partition-guard.zip");
+  try {
+    await createAfriCADProjectPackagePipeline().generate({
+      outputPath,
+      revision: "7",
+      generatedAt: "2026-12-20T00:00:00.000Z"
+    });
+    const readEntry = name => execFileSync("unzip", ["-p", outputPath, name]);
+    const report = JSON.parse(readEntry("01_ARCHITECTURAL_PDF/architecture-report.json").toString());
+    const schedule = report.sections.find(section => section.id === "architectural-room-schedule");
+    assert.ok(schedule, "canonical architecture report must contain architectural-room-schedule");
+    const pdfText = readEntry("01_ARCHITECTURAL_PDF/architecture-report.pdf").toString("latin1");
+    for (const result of schedule.results) {
+      for (const storey of result.storeys) {
+        assert.ok(pdfText.includes(`PARTITION QUANTITY SCHEDULE - ${storey.name ?? storey.id}`),
+          `partition schedule missing for storey: ${storey.name ?? storey.id}`);
+        assert.ok(pdfText.includes(`Arrangement: ${storey.livingDiningArrangement ?? "OPEN_PLAN"}`));
+        for (const partition of storey.partitionQuantities ?? []) {
+          assert.ok(pdfText.includes(`Partition ${partition.id}: ${partition.type}`),
+            `partition quantity line missing: ${partition.id}`);
+        }
+      }
+    }
+    assert.ok(pdfText.includes("PROJECT PARTITION TOTALS"));
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

@@ -214,3 +214,36 @@ test("rejects an entrance extending beyond its building boundary", () => {
   spec.entrance.offsetMm = 14500;
   assert.throws(() => engine.generate(spec), /AFRICAD_VARIANT_ENTRANCE_INVALID/);
 });
+
+test("supports more than twelve requested floor-plan variants", () => {
+  let calls = 0;
+  const scalableEngine = createAfriCADDesignVariantEngine({
+    layoutEngine: {
+      generate() {
+        calls += 1;
+        return {
+          strategy: "balanced",
+          building: { width: 10000, depth: 8000 },
+          rooms: [
+            { id: "living-room", type: "livingRoom", x: calls * 10, y: 0, width: 5000, depth: 3000 },
+            { id: "bedroom", type: "bedroom", x: 5000, y: 0, width: 3000, depth: 3000 }
+          ],
+          adjacency: [],
+          validation: { valid: true },
+          metrics: {}
+        };
+      }
+    },
+    scorer: { score: () => ({ score: 80, factors: {} }) }
+  });
+  const result = scalableEngine.generate(createSpec(), { variantCount: 13 });
+  assert.equal(result.generatedCount, 13);
+  assert.equal(result.variants.length, 13);
+});
+
+test("rejects floor-plan variant counts above one hundred", () => {
+  assert.throws(
+    () => engine.generate(createSpec(), { variantCount: 101 }),
+    /AFRICAD_VARIANT_COUNT_INVALID/
+  );
+});

@@ -7,6 +7,26 @@ import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createAfriCADProjectZipExporter } from "./AfriCADProjectZipExporter.js";
+import { createAfriCADBuildingModel } from "../model/AfriCADBuildingModel.js";
+import { createAfriCAD2DGeometryEngine } from "../geometry/AfriCAD2DGeometryEngine.js";
+import { createAfriCAD3DGeometryEngine } from "../geometry/AfriCAD3DGeometryEngine.js";
+import { createAfriCADDrawingDocument } from "../drawing/AfriCADDrawingDocument.js";
+import { createAfriCADDrawingRegister } from "../drawing/AfriCADDrawingRegister.js";
+import { createAfriCADRoofDrawingRegister, ROOF_DRAWING_REGISTER_PATH } from "../drawing/AfriCADRoofDrawingRegister.js";
+import {
+  createAfriCADRoof3DDrawingRegister,
+  ROOF_3D_DRAWING_ID,
+  ROOF_3D_REGISTER_PATH,
+  ROOF_3D_REPRESENTATION,
+  ROOF_3D_SVG_PATH
+} from "../drawing/AfriCADRoof3DDrawingRegister.js";
+import { createAfriCADElevationSvgRenderer } from "../rendering/AfriCADElevationSvgRenderer.js";
+import { createAfriCADRoofPlanSvgRenderer } from "../rendering/AfriCADRoofPlanSvgRenderer.js";
+import {
+  AFRICAD_ROOF_3D_PROJECTION,
+  createAfriCADRoof3DSvgRenderer
+} from "../rendering/AfriCADRoof3DSvgRenderer.js";
+import { createAfriCADElevationPdfExporter } from "./AfriCADElevationPdfExporter.js";
 
 const execFileAsync = promisify(execFile);
 const sha256 = value => createHash("sha256").update(value).digest("hex");
@@ -240,4 +260,511 @@ test("rejects invalid inputs and a canonical model hash mismatch", async () => {
     }),
     /MODEL_REVISION_REQUIRED/
   );
+});
+
+test("binds every registered elevation sheet to the canonical revision/hash and rejects mismatches", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "africad-zip-register-"));
+  const outputPath = join(directory, "elevation-package.zip");
+  const canonicalModel = createAfriCADBuildingModel({
+    project: { id: "zip-register", name: "ZIP Register House", jurisdiction: { country: "NG", state: "Oyo" } },
+    site: { width: 30000, depth: 25000 },
+    building: { width: 12000, depth: 9000, origin: { x: 3000, y: 3000 }, orientation: 0 },
+    storeys: [{
+      id: "ground", name: "Ground Floor", elevation: 0, height: 3000,
+      rooms: [{ id: "living", name: "Living Room", x: 0, y: 0, width: 6000, depth: 4500 }],
+      walls: [
+        { id: "perimeter-north", start: { x: 0, y: 0 }, end: { x: 12000, y: 0 }, thickness: 200, height: 3000 },
+        { id: "perimeter-south", start: { x: 0, y: 9000 }, end: { x: 12000, y: 9000 }, thickness: 200, height: 3000 },
+        { id: "perimeter-west", start: { x: 0, y: 0 }, end: { x: 0, y: 9000 }, thickness: 200, height: 3000 },
+        { id: "perimeter-east", start: { x: 12000, y: 0 }, end: { x: 12000, y: 9000 }, thickness: 200, height: 3000 }
+      ],
+      openings: []
+    }],
+    roof: { type: "flat" }
+  });
+  const modelRevision = "ZIP-EL-9";
+  const canonical = { ...canonicalModel, revision: modelRevision };
+  const canonicalModelJson = JSON.stringify(canonical);
+  const modelHash = sha256(canonicalModelJson);
+  const drawingDocument = createAfriCADDrawingDocument({
+    model: canonical,
+    geometry: createAfriCAD2DGeometryEngine().generate(canonical),
+    geometry3D: createAfriCAD3DGeometryEngine().generate(canonical),
+    revision: modelRevision,
+    modelHash
+  });
+  const elevationPackage = createAfriCADElevationPdfExporter().export({ drawingDocument, scale: 100 });
+  const svgRenderer = createAfriCADElevationSvgRenderer({ pixelsPerMetre: 10 });
+  const svgs = ["FRONT", "REAR", "LEFT", "RIGHT"].flatMap(facade =>
+    ["raw", "finished"].map(mode => ({
+      key: `${mode === "raw" ? "2D_RAW" : "2D_FINISHED"}:${facade}`,
+      file: `elevation-${facade}-2D-${mode}.svg`,
+      value: svgRenderer.render({ drawingDocument, facade, mode })
+    }))
+  );
+  const svgHashes = Object.fromEntries(svgs.map(item => [item.key, sha256(item.value)]));
+  const drawingRegister = createAfriCADDrawingRegister({
+    drawingDocument,
+    elevationPackage,
+    svgHashes,
+    scale: 100,
+    generatedAt: "2026-12-24T00:00:00.000Z"
+  });
+  const drawings = {
+    "elevation-sheets.pdf": elevationPackage.buffer,
+    ...Object.fromEntries(svgs.map(item => [item.file, item.value]))
+  };
+  const exporter = createAfriCADProjectZipExporter();
+  const input = {
+    outputPath,
+    model: canonical,
+    canonicalModelJson,
+    modelRevision,
+    modelHash,
+    generatedAt: "2026-12-24T00:00:00.000Z",
+    drawings,
+    drawingRegister
+  };
+
+  try {
+    const result = await exporter.export(input);
+    assert.equal(result.manifest.drawingSheetCount, 12);
+    assert.equal(result.manifest.drawingRegisterPath, "08_PROJECT_DOCUMENTATION/Drawing_Register.json");
+    assert.equal(result.register.status, "UNVERIFIED");
+    assert.equal(result.register.drawingSheetOrder.join(","), drawingRegister.order.join(","));
+    await execFileAsync("unzip", ["-t", outputPath]);
+    const readEntry = async name => (await execFileAsync("unzip", ["-p", outputPath, name])).stdout;
+    const packagedRegister = JSON.parse((await readEntry("08_PROJECT_DOCUMENTATION/Drawing_Register.json")).toString());
+    const packagedManifest = JSON.parse((await readEntry("08_PROJECT_DOCUMENTATION/Project_Manifest.json")).toString());
+    const packagedExportRegister = JSON.parse((await readEntry("08_PROJECT_DOCUMENTATION/Export_Register.json")).toString());
+    assert.equal(packagedRegister.modelRevision, modelRevision);
+    assert.equal(packagedRegister.modelHash, modelHash);
+    assert.equal(packagedManifest.drawingRegisterPath, "08_PROJECT_DOCUMENTATION/Drawing_Register.json");
+    assert.ok(packagedManifest.artifacts.some(item => item.path === "08_PROJECT_DOCUMENTATION/Drawing_Register.json"));
+    assert.ok(packagedExportRegister.entries.some(item => item.path === "08_PROJECT_DOCUMENTATION/Drawing_Register.json"));
+    const pdfEntry = packagedExportRegister.entries.find(item => item.path === "01_ARCHITECTURAL_PDF/elevation-sheets.pdf");
+    assert.equal(pdfEntry.sheetCount, 12);
+    assert.equal(pdfEntry.sheets.length, 12);
+    assert.deepEqual(pdfEntry.sheets.map(item => `${item.representation}:${item.facade}`), drawingRegister.order);
+    for (const sheet of packagedRegister.sheets) {
+      assert.equal(sheet.modelRevision, modelRevision);
+      assert.equal(sheet.modelHash, modelHash);
+      assert.equal(sheet.verificationStatus, "UNVERIFIED");
+      if (sheet.svgPath) {
+        const entry = packagedExportRegister.entries.find(item => item.path === sheet.svgPath);
+        assert.equal(entry.facade, sheet.facade);
+        assert.equal(entry.representation, sheet.representation);
+        assert.equal(entry.sheet, sheet.sheet);
+        assert.equal(entry.page, sheet.page);
+        assert.equal(entry.modelHash, modelHash);
+      }
+    }
+
+    await assert.rejects(
+      exporter.export({ ...input, drawingRegister: { ...drawingRegister, modelRevision: "OTHER" } }),
+      /AFRICAD_PROJECT_ZIP_DRAWING_REGISTER_MISMATCH/
+    );
+    await assert.rejects(
+      exporter.export({ ...input, drawingRegister: { ...drawingRegister, modelHash: "0".repeat(64) } }),
+      /AFRICAD_PROJECT_ZIP_DRAWING_REGISTER_MISMATCH/
+    );
+    await assert.rejects(
+      exporter.export({ ...input, drawings: { ...drawings, "elevation-sheets.pdf": Buffer.from("%PDF-1.4\n%%EOF\n") } }),
+      /AFRICAD_PROJECT_ZIP_DRAWING_REGISTER_MISMATCH/
+    );
+    await assert.rejects(
+      exporter.export({
+        ...input,
+        drawings: { ...drawings, "elevation-FRONT-2D-raw.svg": "<svg>tampered</svg>" }
+      }),
+      /AFRICAD_PROJECT_ZIP_DRAWING_REGISTER_MISMATCH/
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("binds raw and finished roof SVGs in a separate roof drawing register without changing elevation hashes", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "africad-zip-roof-"));
+  const outputPath = join(directory, "roof-package.zip");
+  const canonicalModel = createAfriCADBuildingModel({
+    project: { id: "zip-roof", name: "ZIP Roof House", jurisdiction: { country: "NG", state: "Oyo" } },
+    site: { width: 30000, depth: 25000 },
+    building: { width: 12000, depth: 9000, origin: { x: 3000, y: 3000 }, orientation: 0 },
+    storeys: [{
+      id: "ground", name: "Ground Floor", elevation: 0, height: 3000,
+      rooms: [{ id: "living", name: "Living Room", x: 0, y: 0, width: 6000, depth: 4500 }],
+      walls: [
+        { id: "perimeter-north", start: { x: 0, y: 0 }, end: { x: 12000, y: 0 }, thickness: 200, height: 3000 },
+        { id: "perimeter-south", start: { x: 0, y: 9000 }, end: { x: 12000, y: 9000 }, thickness: 200, height: 3000 },
+        { id: "perimeter-west", start: { x: 0, y: 0 }, end: { x: 0, y: 9000 }, thickness: 200, height: 3000 },
+        { id: "perimeter-east", start: { x: 12000, y: 0 }, end: { x: 12000, y: 9000 }, thickness: 200, height: 3000 }
+      ],
+      openings: []
+    }],
+    roof: { type: "gable", pitch: 25 }
+  });
+  const modelRevision = "ZIP-ROOF-9";
+  const canonical = { ...canonicalModel, revision: modelRevision };
+  const canonicalModelJson = JSON.stringify(canonical);
+  const modelHash = sha256(canonicalModelJson);
+  const drawingDocument = createAfriCADDrawingDocument({
+    model: canonical,
+    geometry: createAfriCAD2DGeometryEngine().generate(canonical),
+    geometry3D: createAfriCAD3DGeometryEngine().generate(canonical),
+    revision: modelRevision,
+    modelHash
+  });
+  const elevationPackage = createAfriCADElevationPdfExporter().export({ drawingDocument, scale: 100 });
+  const elevationSvgRenderer = createAfriCADElevationSvgRenderer({ pixelsPerMetre: 10 });
+  const svgs = ["FRONT", "REAR", "LEFT", "RIGHT"].flatMap(facade =>
+    ["raw", "finished"].map(mode => ({
+      key: `${mode === "raw" ? "2D_RAW" : "2D_FINISHED"}:${facade}`,
+      file: `elevation-${facade}-2D-${mode}.svg`,
+      value: elevationSvgRenderer.render({ drawingDocument, facade, mode })
+    }))
+  );
+  const svgHashes = Object.fromEntries(svgs.map(item => [item.key, sha256(item.value)]));
+  const drawingRegister = createAfriCADDrawingRegister({
+    drawingDocument,
+    elevationPackage,
+    svgHashes,
+    scale: 100,
+    generatedAt: "2026-12-24T00:00:00.000Z"
+  });
+  const roofRenderer = createAfriCADRoofPlanSvgRenderer();
+  const roofPlanRawSvg = roofRenderer.render({ drawingDocument, mode: "raw" });
+  const roofPlanFinishedSvg = roofRenderer.render({ drawingDocument, mode: "finished" });
+  const roofDrawingRegister = createAfriCADRoofDrawingRegister({
+    drawingDocument,
+    rawSvg: roofPlanRawSvg,
+    finishedSvg: roofPlanFinishedSvg,
+    generatedAt: "2026-12-24T00:00:00.000Z"
+  });
+  const drawings = {
+    "roof-plan.svg": roofRenderer.render({ drawingDocument }),
+    "roof-plan-raw.svg": roofPlanRawSvg,
+    "roof-plan-finished.svg": roofPlanFinishedSvg,
+    "elevation-sheets.pdf": elevationPackage.buffer,
+    ...Object.fromEntries(svgs.map(item => [item.file, item.value]))
+  };
+  const exporter = createAfriCADProjectZipExporter();
+  const input = {
+    outputPath,
+    model: canonical,
+    canonicalModelJson,
+    modelRevision,
+    modelHash,
+    generatedAt: "2026-12-24T00:00:00.000Z",
+    drawings,
+    drawingRegister,
+    roofDrawingRegister
+  };
+  const roofPaths = [
+    "02_CAD_DRAWINGS/roof-plan-raw.svg",
+    "02_CAD_DRAWINGS/roof-plan-finished.svg"
+  ];
+  const elevationHashBefore = [
+    drawingRegister.elevationPdfHash,
+    ...drawingRegister.sheets.map(sheet => `${sheet.representation}:${sheet.facade}=${sheet.svgHash}`)
+  ].join("|");
+
+  try {
+    const result = await exporter.export(input);
+    assert.equal(result.manifest.roofDrawingRegisterPath, ROOF_DRAWING_REGISTER_PATH);
+    assert.equal(result.manifest.roofPlanRawHash, roofDrawingRegister.drawings[0].svgHash);
+    assert.equal(result.manifest.roofPlanFinishedHash, roofDrawingRegister.drawings[1].svgHash);
+    await execFileAsync("unzip", ["-t", outputPath]);
+    const readEntry = async name => (await execFileAsync("unzip", ["-p", outputPath, name])).stdout;
+    const packagedRoofRegister = JSON.parse((await readEntry(ROOF_DRAWING_REGISTER_PATH)).toString());
+    const packagedManifest = JSON.parse((await readEntry("08_PROJECT_DOCUMENTATION/Project_Manifest.json")).toString());
+    const packagedExportRegister = JSON.parse((await readEntry("08_PROJECT_DOCUMENTATION/Export_Register.json")).toString());
+    const packagedDrawingRegister = JSON.parse((await readEntry("08_PROJECT_DOCUMENTATION/Drawing_Register.json")).toString());
+    const checksumLines = (await readEntry("checksums.sha256")).toString().trim().split("\n");
+    const checksumMap = new Map(checksumLines.map(line => {
+      const [hash, ...parts] = line.split("  ");
+      return [parts.join("  "), hash];
+    }));
+    assert.deepEqual(packagedRoofRegister.artifactPaths, roofPaths);
+    for (const [index, path] of roofPaths.entries()) {
+      const bytes = await readEntry(path);
+      const expected = roofDrawingRegister.drawings[index];
+      assert.equal(bytes.toString(), index === 0 ? roofPlanRawSvg : roofPlanFinishedSvg);
+      assert.equal(sha256(bytes), expected.svgHash);
+      assert.equal(checksumMap.get(path), expected.svgHash);
+      const exportEntry = packagedExportRegister.entries.find(item => item.path === path);
+      assert.equal(exportEntry.hash, expected.svgHash);
+      assert.equal(exportEntry.bytes, expected.svgBytes);
+      assert.equal(exportEntry.drawingKind, "ROOF_PLAN_SVG");
+      assert.equal(exportEntry.mode, expected.mode);
+      assert.equal(exportEntry.representation, expected.representation);
+      assert.ok(packagedManifest.artifacts.some(item => item.path === path && item.hash === expected.svgHash));
+    }
+    assert.equal(checksumMap.get(ROOF_DRAWING_REGISTER_PATH),
+      sha256(await readEntry(ROOF_DRAWING_REGISTER_PATH)));
+    assert.equal(packagedManifest.roofDrawingRegisterHash,
+      sha256(await readEntry(ROOF_DRAWING_REGISTER_PATH)));
+    assert.equal(packagedExportRegister.entries.find(item => item.path === ROOF_DRAWING_REGISTER_PATH).hash,
+      sha256(await readEntry(ROOF_DRAWING_REGISTER_PATH)));
+    assert.equal(packagedDrawingRegister.sheetCount, 12);
+    assert.equal([
+      packagedDrawingRegister.elevationPdfHash,
+      ...packagedDrawingRegister.sheets.map(sheet => `${sheet.representation}:${sheet.facade}=${sheet.svgHash}`)
+    ].join("|"), elevationHashBefore);
+
+    await assert.rejects(
+      exporter.export({
+        ...input,
+        drawings: { ...drawings, "roof-plan-raw.svg": "<svg>tampered</svg>" }
+      }),
+      /AFRICAD_PROJECT_ZIP_ROOF_DRAWING_REGISTER_MISMATCH/
+    );
+    await assert.rejects(
+      exporter.export({
+        ...input,
+        drawings: { ...drawings, "roof-plan-finished.svg": roofPlanRawSvg }
+      }),
+      /AFRICAD_PROJECT_ZIP_ROOF_DRAWING_REGISTER_MISMATCH/
+    );
+    await assert.rejects(
+      exporter.export({ ...input, roofDrawingRegister: { ...roofDrawingRegister, modelHash: "0".repeat(64) } }),
+      /AFRICAD_PROJECT_ZIP_ROOF_DRAWING_REGISTER_MISMATCH/
+    );
+    await assert.rejects(
+      exporter.export({ ...input, roofDrawingRegister: { ...roofDrawingRegister, revision: "OTHER" } }),
+      /AFRICAD_PROJECT_ZIP_ROOF_DRAWING_REGISTER_MISMATCH/
+    );
+    await assert.rejects(
+      exporter.export({
+        ...input,
+        roofDrawingRegister: {
+          ...roofDrawingRegister,
+          drawings: [{ ...roofDrawingRegister.drawings[0], svgHash: "0".repeat(64) }, roofDrawingRegister.drawings[1]]
+        }
+      }),
+      /AFRICAD_PROJECT_ZIP_ROOF_DRAWING_REGISTER_MISMATCH/
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("binds 3D roof SVG in a separate 3D roof register without changing 2D roof or elevation hashes", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "africad-zip-roof-3d-"));
+  const outputPath = join(directory, "roof-3d-package.zip");
+  const generatedAt = "2026-12-26T00:00:00.000Z";
+  const canonicalModel = createAfriCADBuildingModel({
+    project: { id: "zip-roof-3d", name: "ZIP Roof 3D House", jurisdiction: { country: "NG", state: "Oyo" } },
+    site: { width: 30000, depth: 25000 },
+    building: { width: 12000, depth: 9000, origin: { x: 3000, y: 3000 }, orientation: 0 },
+    storeys: [{
+      id: "ground", name: "Ground Floor", elevation: 0, height: 3000,
+      rooms: [{ id: "living", name: "Living Room", x: 0, y: 0, width: 6000, depth: 4500 }],
+      walls: [
+        { id: "perimeter-north", start: { x: 0, y: 0 }, end: { x: 12000, y: 0 }, thickness: 200, height: 3000 },
+        { id: "perimeter-south", start: { x: 0, y: 9000 }, end: { x: 12000, y: 9000 }, thickness: 200, height: 3000 },
+        { id: "perimeter-west", start: { x: 0, y: 0 }, end: { x: 0, y: 9000 }, thickness: 200, height: 3000 },
+        { id: "perimeter-east", start: { x: 12000, y: 0 }, end: { x: 12000, y: 9000 }, thickness: 200, height: 3000 }
+      ],
+      openings: []
+    }],
+    roof: { type: "gable", pitch: 25 }
+  });
+  const modelRevision = "ZIP-ROOF-3D-1";
+  const canonical = { ...canonicalModel, revision: modelRevision };
+  const canonicalModelJson = JSON.stringify(canonical);
+  const modelHash = sha256(canonicalModelJson);
+  const drawingDocument = createAfriCADDrawingDocument({
+    model: canonical,
+    geometry: createAfriCAD2DGeometryEngine().generate(canonical),
+    geometry3D: createAfriCAD3DGeometryEngine().generate(canonical),
+    revision: modelRevision,
+    modelHash
+  });
+  const elevationPackage = createAfriCADElevationPdfExporter().export({ drawingDocument, scale: 100 });
+  const elevationSvgRenderer = createAfriCADElevationSvgRenderer({ pixelsPerMetre: 10 });
+  const svgs = ["FRONT", "REAR", "LEFT", "RIGHT"].flatMap(facade =>
+    ["raw", "finished"].map(mode => ({
+      key: `${mode === "raw" ? "2D_RAW" : "2D_FINISHED"}:${facade}`,
+      file: `elevation-${facade}-2D-${mode}.svg`,
+      value: elevationSvgRenderer.render({ drawingDocument, facade, mode })
+    }))
+  );
+  const svgHashes = Object.fromEntries(svgs.map(item => [item.key, sha256(item.value)]));
+  const drawingRegister = createAfriCADDrawingRegister({
+    drawingDocument,
+    elevationPackage,
+    svgHashes,
+    scale: 100,
+    generatedAt
+  });
+  const roofRenderer = createAfriCADRoofPlanSvgRenderer();
+  const roofPlanRawSvg = roofRenderer.render({ drawingDocument, mode: "raw" });
+  const roofPlanFinishedSvg = roofRenderer.render({ drawingDocument, mode: "finished" });
+  const roofDrawingRegister = createAfriCADRoofDrawingRegister({
+    drawingDocument,
+    rawSvg: roofPlanRawSvg,
+    finishedSvg: roofPlanFinishedSvg,
+    generatedAt
+  });
+  const roof3DSvg = createAfriCADRoof3DSvgRenderer().render({ drawingDocument });
+  const roof3DDrawingRegister = createAfriCADRoof3DDrawingRegister({
+    drawingDocument,
+    svg3d: roof3DSvg,
+    generatedAt
+  });
+  const drawings = {
+    "roof-plan.svg": roofRenderer.render({ drawingDocument }),
+    "roof-plan-raw.svg": roofPlanRawSvg,
+    "roof-plan-finished.svg": roofPlanFinishedSvg,
+    "roof-plan-3d.svg": roof3DSvg,
+    "elevation-sheets.pdf": elevationPackage.buffer,
+    ...Object.fromEntries(svgs.map(item => [item.file, item.value]))
+  };
+  const exporter = createAfriCADProjectZipExporter();
+  const input = {
+    outputPath,
+    model: canonical,
+    canonicalModelJson,
+    modelRevision,
+    modelHash,
+    generatedAt,
+    drawings,
+    drawingRegister,
+    roofDrawingRegister,
+    roof3DDrawingRegister
+  };
+  const elevationHashBefore = [
+    drawingRegister.elevationPdfHash,
+    ...drawingRegister.sheets.map(sheet => `${sheet.representation}:${sheet.facade}=${sheet.svgHash}`)
+  ].join("|");
+  const roof2DHashBefore = [
+    sha256(JSON.stringify(roofDrawingRegister, null, 2) + "\n"),
+    ...roofDrawingRegister.drawings.map(item => `${item.mode}=${item.svgHash}`)
+  ].join("|");
+
+  try {
+    const result = await exporter.export(input);
+    const expected3DEntry = roof3DDrawingRegister.drawings[0];
+    assert.equal(result.manifest.roof3DDrawingId, ROOF_3D_DRAWING_ID);
+    assert.equal(result.manifest.roof3DDrawingRegisterPath, ROOF_3D_REGISTER_PATH);
+    assert.equal(result.manifest.roof3DSvgPath, ROOF_3D_SVG_PATH);
+    assert.equal(result.manifest.roof3DSvgHash, expected3DEntry.svgHash);
+    assert.equal(result.manifest.roof3DSvgBytes, expected3DEntry.svgBytes);
+    assert.equal(result.manifest.roof3DStatus, "UNVERIFIED");
+
+    await execFileAsync("unzip", ["-t", outputPath]);
+    const readEntry = async name => (await execFileAsync("unzip", ["-p", outputPath, name], { encoding: "buffer", maxBuffer: 10 * 1024 * 1024 })).stdout;
+    const packaged3DRegisterBytes = await readEntry(ROOF_3D_REGISTER_PATH);
+    const packaged3DRegisterHash = sha256(packaged3DRegisterBytes);
+    const packaged3DRegister = JSON.parse(packaged3DRegisterBytes.toString());
+    const packaged2DRegisterBytes = await readEntry(ROOF_DRAWING_REGISTER_PATH);
+    const packaged2DRegister = JSON.parse(packaged2DRegisterBytes.toString());
+    const packagedDrawingRegister = JSON.parse((await readEntry("08_PROJECT_DOCUMENTATION/Drawing_Register.json")).toString());
+    const packagedManifest = JSON.parse((await readEntry("08_PROJECT_DOCUMENTATION/Project_Manifest.json")).toString());
+    const packagedExportRegister = JSON.parse((await readEntry("08_PROJECT_DOCUMENTATION/Export_Register.json")).toString());
+    const packagedStatus = JSON.parse((await readEntry("08_PROJECT_DOCUMENTATION/deliverables-status.json")).toString());
+    const readme = (await readEntry("README.txt")).toString();
+    const checksumLines = (await readEntry("checksums.sha256")).toString().trim().split("\n");
+    const checksumMap = new Map(checksumLines.map(line => {
+      const [hash, ...parts] = line.split("  ");
+      return [parts.join("  "), hash];
+    }));
+
+    assert.equal(packaged3DRegister.schemaVersion, 1);
+    assert.equal(packaged3DRegister.packageType, "AFRICAD_ROOF_3D_DRAWING_REGISTER");
+    assert.equal(packaged3DRegister.id, ROOF_3D_DRAWING_ID);
+    assert.equal(packaged3DRegister.drawingId, ROOF_3D_DRAWING_ID);
+    assert.equal(packaged3DRegister.status, "UNVERIFIED");
+    assert.equal(packaged3DRegister.revision, modelRevision);
+    assert.equal(packaged3DRegister.modelRevision, modelRevision);
+    assert.equal(packaged3DRegister.modelHash, modelHash);
+    assert.equal(packaged3DRegister.projection, AFRICAD_ROOF_3D_PROJECTION.id);
+    assert.equal(packaged3DRegister.units, "mm");
+    assert.equal(packaged3DRegister.drawingCount, 1);
+    assert.deepEqual(packaged3DRegister.order, [ROOF_3D_DRAWING_ID]);
+    assert.deepEqual(packaged3DRegister.artifactPaths, [ROOF_3D_SVG_PATH]);
+    assert.deepEqual(packaged3DRegister.drawings, [expected3DEntry]);
+
+    const svgBytes = await readEntry(ROOF_3D_SVG_PATH);
+    assert.equal(svgBytes.toString(), roof3DSvg);
+    assert.equal(sha256(svgBytes), expected3DEntry.svgHash);
+    assert.equal(svgBytes.length, expected3DEntry.svgBytes);
+    assert.equal(checksumMap.get(ROOF_3D_SVG_PATH), expected3DEntry.svgHash);
+    assert.equal(checksumMap.get(ROOF_3D_REGISTER_PATH), packaged3DRegisterHash);
+
+    const svgExportEntry = packagedExportRegister.entries.find(item => item.path === ROOF_3D_SVG_PATH);
+    assert.equal(svgExportEntry.hash, expected3DEntry.svgHash);
+    assert.equal(svgExportEntry.bytes, expected3DEntry.svgBytes);
+    assert.equal(svgExportEntry.revision, modelRevision);
+    assert.equal(svgExportEntry.status, "UNVERIFIED");
+    assert.equal(svgExportEntry.verificationStatus, "UNVERIFIED");
+    assert.equal(svgExportEntry.drawingKind, "ROOF_3D_SVG");
+    assert.equal(svgExportEntry.id, ROOF_3D_DRAWING_ID);
+    assert.equal(svgExportEntry.drawingId, ROOF_3D_DRAWING_ID);
+    assert.equal(svgExportEntry.representation, ROOF_3D_REPRESENTATION);
+    assert.equal(svgExportEntry.projection, expected3DEntry.projection);
+    assert.equal(svgExportEntry.faceCount, expected3DEntry.faceCount);
+    assert.equal(svgExportEntry.units, "mm");
+    assert.equal(svgExportEntry.modelRevision, modelRevision);
+    assert.equal(svgExportEntry.modelHash, modelHash);
+    assert.equal(svgExportEntry.svgHash, expected3DEntry.svgHash);
+    assert.equal(svgExportEntry.svgBytes, expected3DEntry.svgBytes);
+    assert.equal(svgExportEntry.roof3DDrawingRegisterPath, ROOF_3D_REGISTER_PATH);
+
+    assert.equal(packagedExportRegister.entries.find(item => item.path === ROOF_3D_REGISTER_PATH).hash,
+      packaged3DRegisterHash);
+    assert.ok(packagedManifest.artifacts.some(item => item.path === ROOF_3D_SVG_PATH && item.hash === expected3DEntry.svgHash));
+    assert.ok(packagedManifest.artifacts.some(item => item.path === ROOF_3D_REGISTER_PATH && item.hash === packaged3DRegisterHash));
+
+    for (const record of [packagedManifest, packagedExportRegister, packagedStatus]) {
+      assert.equal(record.roof3DDrawingId, ROOF_3D_DRAWING_ID);
+      assert.equal(record.roof3DDrawingRegisterPath, ROOF_3D_REGISTER_PATH);
+      assert.equal(record.roof3DDrawingRegisterHash, packaged3DRegisterHash);
+      assert.equal(record.roof3DSvgPath, ROOF_3D_SVG_PATH);
+      assert.equal(record.roof3DSvgHash, expected3DEntry.svgHash);
+      assert.equal(record.roof3DSvgBytes, expected3DEntry.svgBytes);
+      assert.equal(record.roof3DStatus, "UNVERIFIED");
+    }
+
+    assert.ok(readme.includes(ROOF_3D_SVG_PATH));
+    assert.ok(readme.includes(ROOF_3D_REGISTER_PATH));
+    assert.ok(readme.includes(ROOF_3D_DRAWING_ID));
+
+    // Verify 2D roof register (2 entries) and elevation register (12 sheets) are unchanged.
+    assert.equal(packaged2DRegister.drawingCount, 2);
+    assert.deepEqual(packaged2DRegister.order, ["raw", "finished"]);
+    assert.equal([
+      sha256(packaged2DRegisterBytes),
+      ...packaged2DRegister.drawings.map(item => `${item.mode}=${item.svgHash}`)
+    ].join("|"), roof2DHashBefore);
+    assert.equal(packagedDrawingRegister.sheetCount, 12);
+    assert.equal([
+      packagedDrawingRegister.elevationPdfHash,
+      ...packagedDrawingRegister.sheets.map(sheet => `${sheet.representation}:${sheet.facade}=${sheet.svgHash}`)
+    ].join("|"), elevationHashBefore);
+
+    const { "roof-plan-3d.svg": _omitted3d, ...drawingsWithout3d } = drawings;
+    const rejectionCases = [
+      { ...input, drawings: { ...drawings, "roof-plan-3d.svg": "<svg>tampered</svg>" } },
+      { ...input, drawings: drawingsWithout3d },
+      { ...input, roof3DDrawingRegister: { ...roof3DDrawingRegister, revision: "OTHER" } },
+      { ...input, roof3DDrawingRegister: { ...roof3DDrawingRegister, modelRevision: "OTHER" } },
+      { ...input, roof3DDrawingRegister: { ...roof3DDrawingRegister, modelHash: "0".repeat(64) } },
+      { ...input, roof3DDrawingRegister: { ...roof3DDrawingRegister, packageType: "AFRICAD_ROOF_DRAWING_REGISTER" } },
+      { ...input, roof3DDrawingRegister: { ...roof3DDrawingRegister, status: "VERIFIED" } },
+      { ...input, roof3DDrawingRegister: { ...roof3DDrawingRegister, drawingCount: 2, drawings: [expected3DEntry, expected3DEntry] } },
+      { ...input, roof3DDrawingRegister: { ...roof3DDrawingRegister, order: ["other"] } },
+      { ...input, roof3DDrawingRegister: { ...roof3DDrawingRegister, artifactPaths: ["02_CAD_DRAWINGS/other.svg"] } },
+      { ...input, roof3DDrawingRegister: { ...roof3DDrawingRegister, drawings: [{ ...expected3DEntry, svgHash: "0".repeat(64) }] } },
+      { ...input, roof3DDrawingRegister: { ...roof3DDrawingRegister, drawings: [{ ...expected3DEntry, svgBytes: expected3DEntry.svgBytes + 1 }] } },
+      { ...input, roof3DDrawingRegister: { ...roof3DDrawingRegister, drawings: [{ ...expected3DEntry, projection: "orthographic" }] } },
+      { ...input, roof3DDrawingRegister: { ...roof3DDrawingRegister, drawings: [{ ...expected3DEntry, representation: "2D_FINISHED" }] } }
+    ];
+    for (const badInput of rejectionCases) {
+      await assert.rejects(exporter.export(badInput), /AFRICAD_PROJECT_ZIP_ROOF_3D_DRAWING_REGISTER_MISMATCH/);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

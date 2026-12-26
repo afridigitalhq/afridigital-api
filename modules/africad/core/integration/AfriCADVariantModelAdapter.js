@@ -54,10 +54,10 @@ const createPartitions = (specification, variant) => {
 
 const createWalls = (building, variant, profile) => {
   const walls = [
-    { id: "perimeter-north", start: { x: 0, y: 0 }, end: { x: building.width, y: 0 }, thickness: profile.exteriorWallThicknessMm },
-    { id: "perimeter-east", start: { x: building.width, y: 0 }, end: { x: building.width, y: building.depth }, thickness: profile.exteriorWallThicknessMm },
-    { id: "perimeter-south", start: { x: 0, y: building.depth }, end: { x: building.width, y: building.depth }, thickness: profile.exteriorWallThicknessMm },
-    { id: "perimeter-west", start: { x: 0, y: 0 }, end: { x: 0, y: building.depth }, thickness: profile.exteriorWallThicknessMm }
+    { id: "perimeter-north", classification: "EXTERNAL", start: { x: 0, y: 0 }, end: { x: building.width, y: 0 }, thickness: profile.exteriorWallThicknessMm },
+    { id: "perimeter-east", classification: "EXTERNAL", start: { x: building.width, y: 0 }, end: { x: building.width, y: building.depth }, thickness: profile.exteriorWallThicknessMm },
+    { id: "perimeter-south", classification: "EXTERNAL", start: { x: 0, y: building.depth }, end: { x: building.width, y: building.depth }, thickness: profile.exteriorWallThicknessMm },
+    { id: "perimeter-west", classification: "EXTERNAL", start: { x: 0, y: 0 }, end: { x: 0, y: building.depth }, thickness: profile.exteriorWallThicknessMm }
   ];
   const seen = new Set();
   for (const item of variant.adjacency ?? []) {
@@ -71,6 +71,7 @@ const createWalls = (building, variant, profile) => {
     seen.add(key);
     walls.push({
       id: `room-boundary-${walls.length + 1}`,
+      classification: "INTERNAL",
       start: { ...item.boundary.start },
       end: { ...item.boundary.end },
       thickness: profile.internalWallThicknessMm
