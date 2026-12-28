@@ -248,7 +248,8 @@ export function createAfriCADElevationSvgRenderer({ pixelsPerMetre = 50, margin 
       }
 
       const unmodeledCount = notes.length + (record.storeys.reduce((sum, storey) => sum + (storey.unmodeledSpans?.length ?? 0), 0));
-      return `<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="${num(width)}" height="${num(height)}" viewBox="0 0 ${num(width)} ${num(height)}" role="img" data-drawing="elevation" data-facade="${esc(facade)}" data-side="${esc(record.side)}" data-mode="${mode}" data-revision="${esc(revision)}" data-model-hash="${esc(modelHash)}" data-orientation="${num(record.orientation)}" data-compass-direction="${esc(record.compassDirection ?? "")}" data-status="${esc(record.status)}" data-unmodeled-count="${unmodeledCount}" aria-label="${esc(title)}">${elements.join("")}</svg>`;
+      const storeyScope = record.storeys.map(storey => storey.storeyId).join(",");
+      return `<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="${num(width)}" height="${num(height)}" viewBox="0 0 ${num(width)} ${num(height)}" role="img" data-drawing="elevation" data-facade="${esc(facade)}" data-side="${esc(record.side)}" data-mode="${mode}" data-revision="${esc(revision)}" data-model-hash="${esc(modelHash)}" data-orientation="${num(record.orientation)}" data-compass-direction="${esc(record.compassDirection ?? "")}" data-status="${esc(record.status)}" data-unmodeled-count="${unmodeledCount}" data-units="mm" data-storeys="${esc(storeyScope)}" data-section="N/A" aria-label="${esc(title)}">${elements.join("")}</svg>`;
     }
   };
 }

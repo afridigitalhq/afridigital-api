@@ -8,7 +8,7 @@ const isObject = value => value !== null && typeof value === "object" && !Array.
 
 const roundQuantity = (value, places = 4) => Number(value.toFixed(places));
 
-function createPartitionQuantity(partition) {
+export function createPartitionQuantity(partition) {
   const lengthMm = Math.hypot(partition.end.x - partition.start.x, partition.end.y - partition.start.y);
   const singleFaceAreaM2 = lengthMm * partition.height / 1_000_000;
   return {
@@ -23,7 +23,7 @@ function createPartitionQuantity(partition) {
   };
 }
 
-function summarizePartitionQuantities(items) {
+export function summarizePartitionQuantities(items) {
   return {
     partitionCount: items.length,
     totalLengthMm: roundQuantity(items.reduce((sum, item) => sum + item.lengthMm, 0), 2),

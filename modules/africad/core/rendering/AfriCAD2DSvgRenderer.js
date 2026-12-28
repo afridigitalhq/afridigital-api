@@ -1,5 +1,11 @@
 import { createAfriCADDrawingDocument } from "../drawing/AfriCADDrawingDocument.js";
-import { computeAfriCADModelHash, normalizeAfriCADRevision, resolveAfriCADDrawingDocument } from "../drawing/AfriCADRevisionIntegrity.js";
+import {
+  AFRICAD_RAW_ANNOTATION_SCALAR_KINDS,
+  computeAfriCADModelHash,
+  getAfriCADCanonicalDimensions,
+  normalizeAfriCADRevision,
+  resolveAfriCADDrawingDocument
+} from "../drawing/AfriCADRevisionIntegrity.js";
 const fail = code => { throw new Error(code); };
 const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;"
@@ -23,9 +29,15 @@ export function createAfriCAD2DSvgRenderer({
   const scale = pixelsPerMetre / 1000;
 
   return {
-    render({ model, geometry, drawingDocument, mode = "finished", viewRotation = 0 } = {}) {
+    render({ model, geometry, geometry3D, drawingDocument, mode = "finished", viewRotation = 0, storeyId, revision } = {}) {
       if (!["raw", "finished"].includes(mode)) fail("AFRICAD_SVG_MODE_INVALID");
       if (!Number.isFinite(viewRotation)) fail("AFRICAD_SVG_VIEW_ROTATION_INVALID");
+      if (storeyId !== undefined && (typeof storeyId !== "string" || !storeyId)) {
+        fail("AFRICAD_SVG_STOREY_NOT_FOUND");
+      }
+      const effectiveRevision = revision !== undefined
+        ? normalizeAfriCADRevision(revision, { code: "AFRICAD_SVG_DRAWING_DOCUMENT_INVALID" })
+        : undefined;
 
       let drawing = drawingDocument;
       if (drawing) {
@@ -33,7 +45,7 @@ export function createAfriCAD2DSvgRenderer({
           drawingDocument,
           model: model ?? null,
           geometry: geometry ?? null,
-          revision: model?.revision,
+          revision: effectiveRevision !== undefined ? effectiveRevision : (model?.revision ?? drawingDocument?.revision),
           code: "AFRICAD_SVG_DRAWING_DOCUMENT_INVALID",
           revisionCode: "AFRICAD_SVG_DRAWING_DOCUMENT_INVALID",
           hashCode: "AFRICAD_SVG_DRAWING_DOCUMENT_INVALID",
@@ -47,13 +59,23 @@ export function createAfriCAD2DSvgRenderer({
           !geometry?.building?.footprint ||
           !Array.isArray(geometry.storeys)
         ) fail("AFRICAD_SVG_RENDER_INPUT_INVALID");
-        const revision = normalizeAfriCADRevision(model.revision, { code: "AFRICAD_SVG_DRAWING_DOCUMENT_INVALID", allowFallback: true, fallback: "1" });
-        const modelHash = computeAfriCADModelHash(model, revision, {
+        const normalizedRevision = normalizeAfriCADRevision(
+          effectiveRevision !== undefined ? effectiveRevision : model.revision,
+          { code: "AFRICAD_SVG_DRAWING_DOCUMENT_INVALID", allowFallback: true, fallback: "1" }
+        );
+        const modelHash = computeAfriCADModelHash(model, normalizedRevision, {
           revisionCode: "AFRICAD_SVG_DRAWING_DOCUMENT_INVALID",
           modelCode: "AFRICAD_SVG_RENDER_INPUT_INVALID"
         });
-        drawing = createAfriCADDrawingDocument({ model, geometry, revision, modelHash });
+        drawing = createAfriCADDrawingDocument({ model, geometry, geometry3D, revision: normalizedRevision, modelHash });
       }
+      const storeys = storeyId !== undefined
+        ? drawing.storeys.filter(storey => storey.id === storeyId)
+        : drawing.storeys;
+      if (storeyId !== undefined && storeys.length !== 1) fail("AFRICAD_SVG_STOREY_NOT_FOUND");
+      const selectedStoreyIds = storeyId !== undefined
+        ? new Set(storeys.map(storey => storey.id))
+        : new Set(drawing.storeys.map(storey => storey.id));
       const siteWidth = drawing.site.width;
       const siteDepth = drawing.site.depth;
       const angle = ((viewRotation % 360) + 360) % 360;
@@ -80,6 +102,15 @@ export function createAfriCAD2DSvgRenderer({
       const elements = [];
       const add = value => elements.push(value);
       const raw = mode === "raw";
+      const canonicalDimensions = getAfriCADCanonicalDimensions(drawing).filter(dimension => {
+        const storeyScope = dimension.sourceElement?.storeyId;
+        return !storeyScope || selectedStoreyIds.has(storeyScope);
+      });
+      const canonicalHeightLabel = partitionId => canonicalDimensions.find(
+        dimension => dimension.kind === "PARTITION_HEIGHT" &&
+          dimension.sourceElement?.type === "partition" &&
+          dimension.sourceElement?.id === partitionId
+      )?.label;
       const wallColor = raw ? "#334155" : "#000000";
       const roomFill = raw ? "none" : "#FFFFFF";
       const roomOpacity = raw ? "0" : "1";
@@ -97,14 +128,19 @@ export function createAfriCAD2DSvgRenderer({
       add(`<polygon id="building-footprint" points="${polygon(footprint)}" fill="none" stroke="${wallColor}" stroke-width="2"/>`);
       add(`</g>`);
 
-      drawing.storeys.forEach((storey, index) => {
+      storeys.forEach((storey, index) => {
         add(`<g id="storey-${id(storey.id)}" data-storey="${esc(storey.id)}">`);
         add(`<g id="layer-rooms-${index}" data-layer="A-ROOM">`);
         storey.rooms.forEach(room => {
           const points = room.polygon;
-          const center = { x: points.reduce((sum, p) => sum + p.x, 0) / points.length, y: points.reduce((sum, p) => sum + p.y, 0) / points.length };
-          add(`<polygon id="room-${id(room.id)}" points="${polygon(points)}" fill="${roomFill}" fill-opacity="${roomOpacity}" stroke="${raw ? "#64748b" : "#94a3b8"}" stroke-width="1" stroke-dasharray="${raw ? "2 2" : "4 3"}"/>`);
-          add(`<text id="room-label-${id(room.id)}" x="${sx(center.x)}" y="${sy(center.y)}" text-anchor="middle" dominant-baseline="middle" font-size="12" fill="#334155" transform="${textRotation(center.x, center.y)}">${esc(room.name)}</text>`);
+          const center = room.label?.position ?? {
+            x: points.reduce((sum, p) => sum + p.x, 0) / points.length,
+            y: points.reduce((sum, p) => sum + p.y, 0) / points.length
+          };
+          // Finished is a presentation plan: clean white interiors and unobtrusive labels.
+          // Raw keeps dashed technical room outlines and never implies finish styling.
+          add(`<polygon id="room-${id(room.id)}" points="${polygon(points)}" fill="${roomFill}" fill-opacity="${roomOpacity}" stroke="${raw ? "#64748b" : "#cbd5e1"}" stroke-width="1"${raw ? ' stroke-dasharray="2 2"' : ""}/>`);
+          add(`<text id="room-label-${id(room.id)}" x="${sx(center.x)}" y="${sy(center.y)}" text-anchor="middle" dominant-baseline="middle" font-size="11" fill="${raw ? "#334155" : "#475569"}" transform="${textRotation(center.x, center.y)}">${esc(room.name)}</text>`);
         });
         add(`</g>`);
         add(`<g id="layer-walls-${index}" data-layer="A-WALL">`);
@@ -117,8 +153,10 @@ export function createAfriCAD2DSvgRenderer({
         storey.partitions.forEach(partition => {
           const decorative = partition.type === "DECORATIVE_PARTITION";
           const label = partition.heightLabel.position;
+          // Partition visuals are driven by canonical partition records (type/height)
+          // and rendered only as presentation; no geometry is recalculated.
           add(`<polygon id="partition-${id(partition.id)}" data-partition="${esc(partition.id)}" data-partition-type="${partition.type}" data-height-mm="${num(partition.height)}" points="${polygon(partition.polygon)}" fill="${decorative ? "none" : "#000000"}" stroke="#000000" stroke-width="1"${decorative ? ' stroke-dasharray="6 3"' : ""}/>`);
-          add(`<text id="partition-height-${id(partition.id)}" data-partition="${esc(partition.id)}" x="${sx(label.x)}" y="${sy(label.y)}" fill="#000000" stroke="none" text-anchor="middle" font-size="10" transform="${textRotation(label.x, label.y)}">${esc(partition.heightLabel.text)}</text>`);
+          add(`<text id="partition-height-${id(partition.id)}" data-partition="${esc(partition.id)}" x="${sx(label.x)}" y="${sy(label.y)}" fill="${raw ? "#000000" : "#475569"}" stroke="none" text-anchor="middle" font-size="9" transform="${textRotation(label.x, label.y)}">${esc(canonicalHeightLabel(partition.id) ?? partition.heightLabel.text)}</text>`);
         });
         add(`</g>`);
         add(`<g id="layer-openings-${index}" data-layer="A-DOOR A-WINDOW" fill="none" stroke="${raw ? "#334155" : "#000000"}" stroke-width="1.5">`);
@@ -139,17 +177,41 @@ export function createAfriCAD2DSvgRenderer({
 
       if (raw) {
         add(`<g id="layer-dimensions" data-layer="A-DIMS" fill="none" stroke="#0f766e" stroke-width="1">`);
-        const dimensions = [
-          ...drawing.building.dimensions,
-          ...drawing.storeys.flatMap(level => level.dimensions)
-        ];
-        dimensions.forEach(dimension => {
+        canonicalDimensions.forEach(dimension => {
+          const valueMm = dimension.valueMm ?? dimension.lengthMm;
+          const attrs = [
+            `id="dimension-${id(dimension.id)}"`,
+            `data-dimension-id="${esc(dimension.id)}"`,
+            `data-dimension-kind="${esc(dimension.kind)}"`,
+            `data-dimension-category="${esc(dimension.category ?? "")}"`,
+            `data-dimension-classification="${esc(dimension.classification ?? "")}"`,
+            `data-value-mm="${esc(valueMm)}"`,
+            `data-unit="${esc(dimension.unit ?? "mm")}"`,
+            `data-label="${esc(dimension.label)}"`,
+            `data-source-ref="${esc(dimension.sourceRef ?? "")}"`,
+            `data-entity-id="${esc(dimension.sourceElement?.id ?? dimension.entityId ?? "")}"`,
+            `data-model-revision="${esc(dimension.revision ?? drawing.revision)}"`,
+            `data-model-hash="${esc(dimension.modelHash ?? drawing.modelHash)}"`
+          ].join(" ");
           const a = dimension.witnessStart;
           const b = dimension.witnessEnd;
           const p1 = dimension.start;
           const p2 = dimension.end;
           const label = dimension.labelAnchor;
-          add(`<g id="dimension-${id(dimension.id)}" data-dimension-id="${esc(dimension.id)}" data-dimension-kind="${esc(dimension.kind)}">`);
+          if (!a || !b || !p1 || !p2 || !label) {
+            // Scalar model dimensions (heights, levels, coordinates) have no
+            // 2D witness geometry. They are exposed as canonical annotations,
+            // with the shared raw scalar subset also rendered as visible text.
+            const anchor = raw && AFRICAD_RAW_ANNOTATION_SCALAR_KINDS.includes(dimension.kind)
+              ? dimension.annotationAnchor : null;
+            if (anchor) {
+              add(`<g ${attrs} data-dimension-scalar="true"><text x="${sx(anchor.x)}" y="${sy(anchor.y)}" fill="#0f766e" stroke="none" text-anchor="middle" font-size="8" transform="${textRotation(anchor.x, anchor.y)}">${esc(dimension.label)}</text></g>`);
+            } else {
+              add(`<g ${attrs} data-dimension-scalar="true"/>`);
+            }
+            return;
+          }
+          add(`<g ${attrs}>`);
           add(`<line x1="${sx(p1.x)}" y1="${sy(p1.y)}" x2="${sx(p2.x)}" y2="${sy(p2.y)}"/>`);
           add(`<line x1="${sx(a.x)}" y1="${sy(a.y)}" x2="${sx(p1.x)}" y2="${sy(p1.y)}"/>`);
           add(`<line x1="${sx(b.x)}" y1="${sy(b.y)}" x2="${sx(p2.x)}" y2="${sy(p2.y)}"/>`);
@@ -170,7 +232,7 @@ export function createAfriCAD2DSvgRenderer({
       add(`</g>`);
 
       const ariaLabel = esc(model?.project?.name || drawing.projectName || "AfriCAD architectural drawing");
-      return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="${num(width)}" height="${num(height)}" viewBox="0 0 ${num(width)} ${num(height)}" role="img" data-mode="${mode}" data-view-rotation="${num(angle)}" aria-label="${ariaLabel}">${elements.join("")}</svg>`;
+      return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="${num(width)}" height="${num(height)}" viewBox="0 0 ${num(width)} ${num(height)}" role="img" data-mode="${mode}" data-view-rotation="${num(angle)}" data-revision="${esc(drawing.revision)}" data-model-hash="${esc(drawing.modelHash)}" aria-label="${ariaLabel}">${elements.join("")}</svg>`;
     }
   };
 }

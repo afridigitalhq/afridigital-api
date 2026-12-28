@@ -35,7 +35,7 @@ test("all three exporters derive identical hash for identical canonical model/re
   const modelHash = modelHashOf(model, revision);
   const drawingDocument = createAfriCADDrawingDocument({ model, geometry, revision, modelHash });
 
-  const svg = createAfriCAD2DSvgRenderer().render({ model, geometry, viewRotation: 0 });
+  const svg = createAfriCAD2DSvgRenderer().render({ model: { ...model, revision }, geometry, viewRotation: 0 });
   const svgFromDoc = createAfriCAD2DSvgRenderer().render({ drawingDocument });
   assert.equal(svg, svgFromDoc);
 

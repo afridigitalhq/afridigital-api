@@ -122,6 +122,44 @@ function wallSolids(wall, openings, building, elevation) {
   return solids;
 }
 
+function openingGeometry(opening, wall, building, elevation) {
+  const dx = wall.end.x - wall.start.x;
+  const dy = wall.end.y - wall.start.y;
+  const length = Math.hypot(dx, dy);
+  if (length <= 0) fail("AFRICAD_3D_WALL_LENGTH_INVALID");
+  const from = opening.offset;
+  const to = opening.offset + opening.width;
+  if (!finite(from) || !finite(to) || from < -1e-8 || to > length + 1e-8 || to - from <= 1e-8) {
+    fail("AFRICAD_3D_OPENING_INVALID");
+  }
+  if (!finite(opening.sillHeight) || !finite(opening.height) || opening.sillHeight < 0 || opening.height <= 0 ||
+      opening.sillHeight + opening.height > wall.height + 1e-8) {
+    fail("AFRICAD_3D_OPENING_INVALID");
+  }
+  const pointAt = distance => ({
+    x: wall.start.x + dx * distance / length,
+    y: wall.start.y + dy * distance / length
+  });
+  const bottom = opening.sillHeight;
+  const top = opening.sillHeight + opening.height;
+  // Thin panel centered on the wall, derived from canonical opening dimensions.
+  const panelThickness = Math.max(20, Math.min(wall.thickness, 60));
+  return {
+    id: opening.id,
+    type: opening.type,
+    wallId: wall.id,
+    width: opening.width,
+    height: opening.height,
+    sillHeight: opening.sillHeight,
+    offset: opening.offset,
+    start: transform(pointAt(from).x, pointAt(from).y, 0, building, elevation),
+    end: transform(pointAt(to).x, pointAt(to).y, 0, building, elevation),
+    bottomZ: clean(elevation + bottom),
+    topZ: clean(elevation + top),
+    panel: makeBox(pointAt(from), pointAt(to), panelThickness, bottom, top, building, elevation)
+  };
+}
+
 function roofGeometry(model, building, topElevation) {
   const { width, depth } = building;
   const type = model.roof.type;
@@ -242,6 +280,12 @@ export function createAfriCAD3DGeometryEngine() {
           };
         });
 
+        const openings = storey.openings.map(opening => {
+          const wall = storey.walls.find(w => w.id === opening.wallId);
+          if (!wall) fail("AFRICAD_3D_OPENING_WALL_INVALID");
+          return openingGeometry(opening, wall, building, storey.elevation);
+        });
+
         const partitions = (storey.partitions ?? []).map(partition => ({
           id: partition.id, type: partition.type,
           roomA: partition.roomA, roomB: partition.roomB,
@@ -274,6 +318,7 @@ export function createAfriCAD3DGeometryEngine() {
           floor,
           ceiling,
           walls,
+          openings,
           livingDiningArrangement: storey.livingDiningArrangement ?? "OPEN_PLAN",
           clearPassageWidthMm: storey.clearPassageWidthMm ?? 1200,
           partitions

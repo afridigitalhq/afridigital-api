@@ -13,6 +13,9 @@ import { createAfriCADRoofPlanSvgRenderer } from "../rendering/AfriCADRoofPlanSv
 import { createAfriCADRoof3DSvgRenderer } from "../rendering/AfriCADRoof3DSvgRenderer.js";
 import { createAfriCADElevationSvgRenderer } from "../rendering/AfriCADElevationSvgRenderer.js";
 import { createAfriCADDrawingRegister, defaultElevationSvgPath } from "../drawing/AfriCADDrawingRegister.js";
+import { createAfriCADSectionSvgRenderer } from "../rendering/AfriCADSectionSvgRenderer.js";
+import { createAfriCADSectionPdfExporter } from "../export/AfriCADSectionPdfExporter.js";
+import { createAfriCADSectionDrawingRegister, defaultSectionSvgPath, SECTION_DRAWING_REGISTER_PATH } from "../drawing/AfriCADSectionDrawingRegister.js";
 import { createAfriCADRoofDrawingRegister, ROOF_DRAWING_REGISTER_PATH } from "../drawing/AfriCADRoofDrawingRegister.js";
 import {
   createAfriCADRoof3DDrawingRegister,
@@ -22,6 +25,16 @@ import {
 } from "../drawing/AfriCADRoof3DDrawingRegister.js";
 import { createAfriCADArchitecturalPdfExporter } from "../export/AfriCADArchitecturalPdfExporter.js";
 import { createAfriCADElevationPdfExporter } from "../export/AfriCADElevationPdfExporter.js";
+import { createAfriCADArchitecturalSchedules } from "../drawing/AfriCADArchitecturalSchedules.js";
+import { createAfriCADArchitecturalScheduleArtifacts } from "../export/AfriCADArchitecturalSchedulesExporter.js";
+import {
+  ARCHITECTURAL_PACKAGE_PDF_PATH,
+  ARCHITECTURAL_PACKAGE_REGISTER_PATH,
+  ARCHITECTURAL_SCHEDULES_CSV_PATH,
+  ARCHITECTURAL_SCHEDULES_JSON_PATH,
+  ARCHITECTURAL_SCHEDULES_PDF_PATH,
+  createArchitecturalPackageRegister
+} from "../drawing/AfriCADArchitecturalPackageRegister.js";
 import { exportAfriCADToDxf } from "../export/AfriCADDxfExporter.js";
 import { createAfriCADReportEngine } from "../reporting/AfriCADReportEngine.js";
 import { createAfriCADReport } from "../reporting/AfriCADReportSchema.js";
@@ -138,7 +151,36 @@ export function createAfriCADProjectPackagePipeline({
         throw new Error("AFRICAD_PROJECT_PACKAGE_VARIANT_NOT_FOUND");
       }
 
-      const adapted = adapter.convert(specification, selectedVariant);
+      const buildingOriginX = specification.building.origin?.x ?? 0;
+      const buildingOriginY = specification.building.origin?.y ?? 0;
+      const buildingWidth = selectedVariant.building.width;
+      const buildingDepth = selectedVariant.building.depth;
+      const sectionCuts = [
+        {
+          id: "oyo-longitudinal-section",
+          name: "Oyo Longitudinal Section",
+          storeyId: "ground",
+          cut: {
+            start: { x: buildingOriginX, y: buildingOriginY + (buildingDepth / 2) },
+            end: { x: buildingOriginX + buildingWidth, y: buildingOriginY + (buildingDepth / 2) }
+          },
+          viewDirection: "LEFT",
+          provenance: { source: "AfriCADProjectPackagePipeline", note: "Default Oyo longitudinal section cut" }
+        },
+        {
+          id: "oyo-transverse-section",
+          name: "Oyo Transverse Section",
+          storeyId: "ground",
+          cut: {
+            start: { x: buildingOriginX + (buildingWidth / 2), y: buildingOriginY },
+            end: { x: buildingOriginX + (buildingWidth / 2), y: buildingOriginY + buildingDepth }
+          },
+          viewDirection: "LEFT",
+          provenance: { source: "AfriCADProjectPackagePipeline", note: "Default Oyo transverse section cut" }
+        }
+      ];
+
+      const adapted = adapter.convert(specification, selectedVariant, { sections: sectionCuts });
       const model = adapted.model;
       if (!model?.storeys?.length) {
         throw new Error("AFRICAD_PROJECT_PACKAGE_CANONICAL_MODEL_INVALID");
@@ -253,6 +295,47 @@ export function createAfriCADProjectPackagePipeline({
         throw new Error("AFRICAD_PROJECT_PACKAGE_ELEVATION_ORDER_INVALID");
       }
 
+      const sectionSvgRenderer = createAfriCADSectionSvgRenderer();
+      const sectionPdfExporter = createAfriCADSectionPdfExporter();
+      const sectionDefs = drawingDocument.sections?.sections ?? [];
+      const sectionSvgs = sectionDefs.flatMap((section) =>
+        ["raw", "finished"].map((mode) => ({
+          sectionId: section.id,
+          mode,
+          representation: mode === "raw" ? "2D_RAW" : "2D_FINISHED",
+          svg: sectionSvgRenderer.render({ drawingDocument, sectionId: section.id, mode })
+        }))
+      );
+      for (const item of sectionSvgs) {
+        if (!item.svg.includes(`data-revision="${modelRevision}"`) || !item.svg.includes(`data-model-hash="${modelHash}"`)) {
+          throw new Error("AFRICAD_PROJECT_PACKAGE_MIXED_REVISION");
+        }
+      }
+      const sectionSvgHashes = Object.fromEntries(sectionSvgs.map((item) => [
+        `${item.representation}:${item.sectionId}`,
+        createHash("sha256").update(item.svg).digest("hex")
+      ]));
+      const sectionPackage = sectionDefs.length ? sectionPdfExporter.export({
+        drawingDocument,
+        pageSize: "A3",
+        orientation: "landscape",
+        scale: elevationScale,
+        generatedAt,
+        titleBlock: canonicalModel.titleBlock ?? {}
+      }) : null;
+      if (sectionPackage && (sectionPackage.revision !== modelRevision || sectionPackage.modelHash !== modelHash ||
+          sectionPackage.pages.some((page) => page.revision !== modelRevision || page.modelHash !== modelHash))) {
+        throw new Error("AFRICAD_PROJECT_PACKAGE_MIXED_REVISION");
+      }
+      const sectionDrawingRegister = sectionPackage ? createAfriCADSectionDrawingRegister({
+        drawingDocument,
+        sectionPackage,
+        scale: elevationScale,
+        units: "mm",
+        generatedAt,
+        svgHashes: sectionSvgHashes
+      }) : null;
+
       const architecturalDrawing = architecturalPdfExporter.export({
         model: canonicalModel,
         geometry: geometry2D,
@@ -265,6 +348,64 @@ export function createAfriCADProjectPackagePipeline({
         generatedAt,
         titleBlock: canonicalModel.titleBlock ?? {}
       });
+
+      const architecturalPackage = architecturalPdfExporter.exportPackage({
+        model: canonicalModel,
+        geometry: geometry2D,
+        geometry3D,
+        drawingDocument,
+        pageSize: "A3",
+        orientation: "landscape",
+        scale: 100,
+        revision: modelRevision,
+        modelHash,
+        generatedAt,
+        titleBlock: canonicalModel.titleBlock ?? {}
+      });
+      if (architecturalPackage.revision !== modelRevision ||
+          architecturalPackage.modelHash !== modelHash ||
+          architecturalPackage.order.join(",") !== architecturalPackage.pages.map(page => page.key).join(",") ||
+          architecturalPackage.pages.some(page =>
+            page.revision !== modelRevision || page.modelRevision !== modelRevision ||
+            page.modelHash !== modelHash || page.verificationStatus !== "UNVERIFIED")) {
+        throw new Error("AFRICAD_PROJECT_PACKAGE_MIXED_REVISION");
+      }
+      const schedules = createAfriCADArchitecturalSchedules({
+        model: canonicalModel,
+        drawingDocument,
+        generatedAt
+      });
+      if (schedules.revision !== modelRevision || schedules.modelHash !== modelHash) {
+        throw new Error("AFRICAD_PROJECT_PACKAGE_MIXED_REVISION");
+      }
+      const scheduleArtifacts = createAfriCADArchitecturalScheduleArtifacts(schedules, {
+        revision: modelRevision,
+        modelHash,
+        generatedAt
+      });
+      let architecturalPackageRegister;
+      try {
+        architecturalPackageRegister = createArchitecturalPackageRegister({
+          drawingDocument,
+          packageResult: architecturalPackage,
+          schedules,
+          schedulesJson: scheduleArtifacts.json,
+          schedulesCsv: scheduleArtifacts.csv,
+          schedulesPdf: scheduleArtifacts.pdf,
+          model: canonicalModel,
+          elevationPackage,
+          sectionPackage,
+          architecturalDrawing,
+          scale: 100,
+          units: "mm",
+          generatedAt
+        });
+      } catch (error) {
+        if (String(error?.message).startsWith("AFRICAD_ARCH_PACKAGE_REGISTER_REVISION_MISMATCH")) {
+          throw new Error("AFRICAD_PROJECT_PACKAGE_MIXED_REVISION");
+        }
+        throw error;
+      }
 
       const dxf = exportAfriCADToDxf({ model: canonicalModel, geometry: geometry2D, drawingDocument });
 
@@ -382,7 +523,8 @@ export function createAfriCADProjectPackagePipeline({
 
         const documentation = {
           "Unverified_and_Missing_Information.pdf": await readFile(unverifiedPdfPath),
-          "Engineering_References_and_Provenance.pdf": await readFile(provenancePdfPath)
+          "Engineering_References_and_Provenance.pdf": await readFile(provenancePdfPath),
+          [ARCHITECTURAL_SCHEDULES_JSON_PATH.split("/").pop()]: scheduleArtifacts.json
         };
 
         const drawings = {
@@ -394,9 +536,15 @@ export function createAfriCADProjectPackagePipeline({
           "roof-plan-3d.svg": roof3DSvg,
           "floor-plan.dxf": dxf,
           "architectural-floor-plan.pdf": await readFile(drawingPdfPath),
+          [ARCHITECTURAL_PACKAGE_PDF_PATH.split("/").pop()]: architecturalPackage.buffer,
           "elevation-sheets.pdf": elevationPackage.buffer,
           ...Object.fromEntries(facadeElevationSvgs.map(item => [
             defaultElevationSvgPath(item.facade, item.representation).split("/").pop(),
+            item.svg
+          ])),
+          ...(sectionPackage ? { "section-sheets.pdf": sectionPackage.buffer } : {}),
+          ...Object.fromEntries(sectionSvgs.map((item) => [
+            defaultSectionSvgPath(item.sectionId, item.representation).split("/").pop(),
             item.svg
           ]))
         };
@@ -405,7 +553,9 @@ export function createAfriCADProjectPackagePipeline({
           "architecture-report.pdf": await readFile(reportPdfPath),
           "architecture-report.csv": exportAfriCADReportToCsv(report),
           "architecture-report.xlsx": await readFile(reportXlsxPath),
-          "architecture-report.json": JSON.stringify(report, null, 2)
+          "architecture-report.json": JSON.stringify(report, null, 2),
+          [ARCHITECTURAL_SCHEDULES_CSV_PATH.split("/").pop()]: scheduleArtifacts.csv,
+          [ARCHITECTURAL_SCHEDULES_PDF_PATH.split("/").pop()]: scheduleArtifacts.pdf
         };
 
         await mkdir(dirname(outputPath), { recursive: true });
@@ -423,9 +573,12 @@ export function createAfriCADProjectPackagePipeline({
           reports,
           documentation,
           drawingRegister,
+          sectionDrawingRegister,
           roofDrawingRegister,
           roof3DDrawingRegister,
+          architecturalPackageRegister,
           outstanding: [
+            "3D floor-plan and 3D section sheets are not generated; 3D is limited to the four elevation sheets and no 3D section geometry is fabricated.",
             "3D geometry is included as JSON; a mesh interchange exporter is not yet available.",
             "Structural and MEP calculations and discipline-specific certified drawings are not generated by this package pipeline.",
             "Oyo local-authority requirements and approval remain subject to verification by the relevant authority and qualified professionals."
@@ -453,6 +606,9 @@ export function createAfriCADProjectPackagePipeline({
           drawingSheetOrder: drawingRegister.order,
           drawingRegisterPath: "08_PROJECT_DOCUMENTATION/Drawing_Register.json",
           elevationPdfHash: drawingRegister.elevationPdfHash,
+          sectionDrawingRegisterPath: sectionDrawingRegister ? SECTION_DRAWING_REGISTER_PATH : null,
+          sectionPdfHash: sectionDrawingRegister?.sectionPdfHash ?? null,
+          sectionSheetCount: sectionDrawingRegister?.sheetCount ?? 0,
           roofDrawingRegisterPath: ROOF_DRAWING_REGISTER_PATH,
           roofDrawingRegisterHash: sha256(JSON.stringify(roofDrawingRegister, null, 2) + "\n"),
           roofPlanRawHash: roofDrawingRegister.drawings[0].svgHash,
@@ -463,6 +619,13 @@ export function createAfriCADProjectPackagePipeline({
           roof3DSvgPath: ROOF_3D_SVG_PATH,
           roof3DSvgHash: roof3DDrawingRegister.drawings[0].svgHash,
           roof3DSvgBytes: roof3DDrawingRegister.drawings[0].svgBytes,
+          architecturalPackagePath: ARCHITECTURAL_PACKAGE_PDF_PATH,
+          architecturalPackageHash: architecturalPackageRegister.pdfHash,
+          architecturalPackageRegisterPath: ARCHITECTURAL_PACKAGE_REGISTER_PATH,
+          architecturalPackageRegisterHash: sha256(JSON.stringify(architecturalPackageRegister, null, 2) + "\n"),
+          architecturalSheetCount: architecturalPackageRegister.sheetCount,
+          architecturalSheetOrder: architecturalPackageRegister.order,
+          architecturalScheduleIds: architecturalPackageRegister.scheduleCounts,
           documentationReportIds: [
             unverifiedAndMissingReport.id,
             engineeringReferencesReport.id

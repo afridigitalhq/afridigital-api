@@ -10,6 +10,20 @@ export const ELEVATION_SHEET_ORDER = Object.freeze(
   )
 );
 
+export const SECTION_REPRESENTATIONS = Object.freeze(["2D_RAW", "2D_FINISHED"]);
+
+export function sectionSheetOrder(sectionIds = []) {
+  return Object.freeze(
+    SECTION_REPRESENTATIONS.flatMap(representation =>
+      sectionIds.map(sectionId => `${representation}:${sectionId}`)
+    )
+  );
+}
+
+export const defaultSectionSvgPath = (sectionId, representation) =>
+  `02_CAD_DRAWINGS/section-${sectionId}-2D-${representation === "2D_RAW" ? "raw" : "finished"}.svg`;
+
+
 const fail = code => { throw new Error(code); };
 const deepFreeze = value => {
   if (value && typeof value === "object" && !Object.isFrozen(value)) {

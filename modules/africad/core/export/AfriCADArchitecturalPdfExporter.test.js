@@ -88,6 +88,30 @@ test("renders building and selected-storey dimensions from canonical drawing rec
   }
 });
 
+test("finished PDF suppresses raw dimension labels/comments while preserving canonical geometry identity", () => {
+  const drawingDocument = createAfriCADDrawingDocument({
+    model, geometry, revision: "PDF-FINISH-R1",
+    modelHash: modelHashOf(model, "PDF-FINISH-R1")
+  });
+  const raw = exporter.export({ drawingDocument, mode: "raw" }).buffer.toString("binary");
+  const finished = exporter.export({ drawingDocument, mode: "finished" }).buffer.toString("binary");
+  // both share canonical identity and key geometry labels/content
+  for (const pdf of [raw, finished]) {
+    assert.ok(pdf.includes("REV: PDF-FINISH-R1"));
+    assert.ok(pdf.includes(`MODEL HASH: ${drawingDocument.modelHash}`));
+    assert.ok(pdf.includes("Living Room"));
+    assert.ok(pdf.includes("AfriCAD Test House"));
+  }
+  // raw exposes dimension metadata/comments and visible labels; finished does not
+  assert.ok(raw.includes("% DIMENSION="));
+  assert.ok(raw.includes("10.00 m"));
+  assert.ok(!finished.includes("% DIMENSION="));
+  assert.ok(!finished.includes("10.00 m"));
+  // finished keeps clean room fill (white) and solid wall poche paint op
+  assert.ok(finished.includes("0.58 0.65 0.72 RG 1 1 1 rg 0.7 w [4 3] 0 d"));
+  assert.ok(finished.includes("0 G 0 g 0.7 w"));
+});
+
 test("supports A4, A3, A2 and A1 sheet sizes", () => {
   for (const pageSize of ["A4", "A3", "A2", "A1"]) {
     const scale = pageSize === "A4" ? 200 : 100;
@@ -111,10 +135,10 @@ test("supports raw and finished drawing modes", () => {
   assert.equal(exporter.export({ model, geometry, mode: "finished" }).mode, "finished");
 });
 
-test("renders half-wall and decorative partitions as distinct PDF outlines", () => {
-  for (const [type, style] of [
-    ["HALF_WALL_DEMARCATION", "0 0.55 0.55 RG 1.1 w [] 0 d"],
-    ["DECORATIVE_PARTITION", "0.45 0.2 0.65 RG 1 w [4 2] 0 d"]
+test("renders half-wall and decorative partitions as distinct finished PDF presentation", () => {
+  for (const [type, expected, forbidden] of [
+    ["HALF_WALL_DEMARCATION", ["0 G 0 g 0.8 w [] 0 d", "B", "H=1.2 m"], ["[4 2] 0 d\n"]],
+    ["DECORATIVE_PARTITION", ["0 G 1 1 1 rg 0.8 w [4 2] 0 d", "B", "H=2.4 m"], []]
   ]) {
     const source = structuredClone(model);
     source.storeys[0].partitions = [{
@@ -130,11 +154,13 @@ test("renders half-wall and decorative partitions as distinct PDF outlines", () 
     }];
     const result = exporter.export({
       model: source,
-      geometry: createAfriCAD2DGeometryEngine().generate(source)
+      geometry: createAfriCAD2DGeometryEngine().generate(source),
+      mode: "finished"
     });
     const pdf = result.buffer.toString("binary");
-    assert.ok(pdf.includes(style));
-    assert.ok(pdf.includes("[] 0 d 0 G 0.7 w"));
+    for (const token of expected) assert.ok(pdf.includes(token), `missing ${token} for ${type}`);
+    for (const token of forbidden) assert.ok(!pdf.includes(token), `unexpected ${token} for ${type}`);
+    assert.ok(pdf.includes("[] 0 d 0 G 0 g 0.7 w"));
   }
 });
 

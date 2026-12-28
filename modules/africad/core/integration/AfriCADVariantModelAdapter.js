@@ -120,6 +120,8 @@ export function createAfriCADVariantModelAdapter({
       depth: room.depth
     }));
 
+    const sections = options.sections ?? specification.sections;
+
     const model = modelFactory({
       project: {
         id: specification.project?.id || "africad-project",
@@ -163,7 +165,8 @@ export function createAfriCADVariantModelAdapter({
           sillHeight: 0
         }] : []
       }],
-      roof: options.roof ?? { type: "flat" }
+      roof: options.roof ?? { type: "flat" },
+      ...(sections == null ? {} : { sections })
     });
 
     return {

@@ -69,6 +69,9 @@ test("renders valid Raw and Finished SVGs for FRONT, REAR, LEFT and RIGHT", () =
       assert.match(result, new RegExp(`data-revision="SVG-R3" data-model-hash="${modelHash}"`));
       assert.match(result, /data-status="UNVERIFIED"/);
       assert.match(result, new RegExp(`data-compass-direction="${record.compassDirection}"`));
+      assert.match(result, /data-units="mm"/);
+      assert.match(result, /data-storeys="ground"/);
+      assert.match(result, /data-section="N\/A"/);
       assert.match(result, /id="site-frame-orientation"/);
       assert.match(result, /id="layer-walls" data-layer="A-WALL"/);
       assert.match(result, /id="layer-openings" data-layer="A-DOOR A-WINDOW"/);

@@ -1,6 +1,14 @@
 import { createAfriCADElevations } from "./AfriCADElevationGeometry.js";
+import { createAfriCADSectionGeometry } from "./AfriCADSectionGeometry.js";
 import { transformAfriCADLocalPointToSite } from "../coordinates/AfriCADCoordinateTransform.js";
-import { computeAfriCADModelHash, normalizeAfriCADRevision, assertAfriCADModelHash } from "./AfriCADRevisionIntegrity.js";
+import {
+  AFRICAD_NO_3D_STRUCTURAL_GEOMETRY_NOTE,
+  AFRICAD_STRUCTURAL_CATEGORY,
+  AFRICAD_STRUCTURAL_UNMODELED,
+  assertAfriCADModelHash,
+  computeAfriCADModelHash,
+  normalizeAfriCADRevision
+} from "./AfriCADRevisionIntegrity.js";
 
 const fail = code => { throw new Error(code); };
 const finite = value => Number.isFinite(value);
@@ -23,6 +31,53 @@ const GEOMETRY_SCALAR_TOLERANCE_MM = 1e-6;
 const WALL_CHAIN_OFFSET_MM = 350;
 const OPENING_OFFSET_MM = 650;
 const WALL_LENGTH_OFFSET_MM = 950;
+const DIMENSION_UNIT = "mm";
+const DIMENSION_CATEGORIES = Object.freeze({
+  BUILDING_EDGE: "BUILDING_FOOTPRINT",
+  BUILDING_WIDTH: "BUILDING_FOOTPRINT",
+  BUILDING_DEPTH: "BUILDING_FOOTPRINT",
+  BUILDING_ORIGIN_OFFSET_X: "SITE_SETTING_OUT",
+  BUILDING_ORIGIN_OFFSET_Y: "SITE_SETTING_OUT",
+  SITE_CLEARANCE: "SITE_SETTING_OUT",
+  SITE_WIDTH: "SITE_SETTING_OUT",
+  SITE_DEPTH: "SITE_SETTING_OUT",
+  WALL_LENGTH: "WALL",
+  WALL_THICKNESS: "WALL",
+  WALL_HEIGHT: "WALL",
+  WALL_POSITION_X: "WALL",
+  WALL_POSITION_Y: "WALL",
+  WALL_CHAIN: "SETTING_OUT_CHAIN",
+  ROOM_EDGE: "ROOM",
+  ROOM_WIDTH: "ROOM",
+  ROOM_DEPTH: "ROOM",
+  ROOM_AREA: "ROOM",
+  ROOM_CEILING_HEIGHT: "ROOM",
+  OPENING_OFFSET: "OPENING",
+  OPENING_END_OFFSET: "OPENING",
+  OPENING_WIDTH: "OPENING",
+  OPENING_HEIGHT: "OPENING",
+  OPENING_SILL_HEIGHT: "OPENING",
+  OPENING_HEAD_HEIGHT: "OPENING",
+  PARTITION_LENGTH: "PARTITION",
+  PARTITION_THICKNESS: "PARTITION",
+  PARTITION_HEIGHT: "PARTITION",
+  PARTITION_POSITION_X: "PARTITION",
+  PARTITION_POSITION_Y: "PARTITION",
+  CLEAR_PASSAGE_WIDTH: "PARTITION",
+  STOREY_ELEVATION: "STOREY",
+  STOREY_HEIGHT: "STOREY",
+  STRUCTURAL_FOOTPRINT_WIDTH: AFRICAD_STRUCTURAL_CATEGORY,
+  STRUCTURAL_FOOTPRINT_DEPTH: AFRICAD_STRUCTURAL_CATEGORY,
+  STRUCTURAL_OVERALL_HEIGHT: AFRICAD_STRUCTURAL_CATEGORY,
+  STRUCTURAL_FLOOR_ELEVATION: AFRICAD_STRUCTURAL_CATEGORY,
+  STRUCTURAL_FLOOR_TO_FLOOR: AFRICAD_STRUCTURAL_CATEGORY,
+  STRUCTURAL_FLOOR_SPAN_X: AFRICAD_STRUCTURAL_CATEGORY,
+  STRUCTURAL_FLOOR_SPAN_Y: AFRICAD_STRUCTURAL_CATEGORY,
+  STRUCTURAL_WALL_LENGTH: AFRICAD_STRUCTURAL_CATEGORY,
+  STRUCTURAL_WALL_THICKNESS: AFRICAD_STRUCTURAL_CATEGORY,
+  STRUCTURAL_WALL_HEIGHT: AFRICAD_STRUCTURAL_CATEGORY,
+  STRUCTURAL_WALL_PIER_WIDTH: AFRICAD_STRUCTURAL_CATEGORY
+});
 const clean = value => Math.abs(value) < 1e-9 ? 0 : Number(value.toFixed(6));
 const point = (x, y) => ({ x: clean(x), y: clean(y) });
 const distance = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
@@ -50,6 +105,164 @@ const deepFreeze = value => {
   }
   return value;
 };
+
+const dimensionLabel = valueMm => `${(valueMm / 1000).toFixed(2)} m`;
+const levelLabel = valueMm => `+${(valueMm / 1000).toFixed(2)} m`;
+const areaLabel = valueSqMm => `${(valueSqMm / 1_000_000).toFixed(2)} m²`;
+const modelRef = parts => `model/${parts.join("/")}`;
+const sourceElement = (type, id, extra = {}) => Object.freeze({ type, id, ...extra });
+
+// Every canonical dimension record is self-describing: stable ID, category,
+// kind, millimetre value, canonical unit, interior/exterior/level
+// classification, source-element reference and revision-bound model identity.
+// Plan-linear records retain their witness geometry for DXF/SVG/PDF dimension
+// lines; scalar records carry model scalar values plus an annotation anchor.
+function canonicalDimension(record, {
+  valueMm = record?.lengthMm,
+  classification,
+  sourceRef,
+  sourceElement: element,
+  revision,
+  modelHash,
+  label = record?.label,
+  annotationAnchor = null,
+  unit = DIMENSION_UNIT
+}) {
+  if (!record || typeof record.id !== "string" || !record.id ||
+      typeof record.kind !== "string" || !record.kind ||
+      !finite(valueMm) || valueMm < 0 ||
+      typeof label !== "string" || !label ||
+      typeof classification !== "string" || !classification ||
+      typeof sourceRef !== "string" || !sourceRef ||
+      !element || typeof element !== "object" ||
+      typeof revision !== "string" || !revision ||
+      typeof modelHash !== "string" || !modelHash ||
+      typeof unit !== "string" || !unit) {
+    fail("AFRICAD_DRAWING_DIMENSION_RECORD_INVALID");
+  }
+  const canonical = {
+    ...record,
+    category: DIMENSION_CATEGORIES[record.kind] ?? "UNSPECIFIED",
+    kind: record.kind,
+    classification,
+    valueMm: clean(valueMm),
+    unit,
+    label,
+    sourceRef,
+    sourceElement: Object.freeze(element),
+    revision,
+    modelHash,
+    ...(annotationAnchor ? { annotationAnchor: point(annotationAnchor.x, annotationAnchor.y) } : {})
+  };
+  if (record.lengthMm !== undefined && Math.abs(record.lengthMm - canonical.valueMm) > 1e-6) {
+    fail("AFRICAD_DRAWING_DIMENSION_VALUE_MISMATCH");
+  }
+  return Object.freeze(canonical);
+}
+
+function scalarDimension({
+  id, kind, valueMm, label = dimensionLabel(valueMm), classification,
+  sourceRef, sourceElement: element, revision, modelHash, annotationAnchor
+}) {
+  return canonicalDimension({
+    id, kind, label, scalar: true
+  }, {
+    valueMm, label, classification, sourceRef, sourceElement: element,
+    revision, modelHash, annotationAnchor
+  });
+}
+
+// Multi-storey models may legitimately reuse wall/opening IDs on different
+// levels; disambiguate colliding dimension IDs with the storey scope so every
+// canonical record has a stable, document-unique ID.
+function scopeDimensionIds(records, scope, usedIds) {
+  return records.map(record => {
+    let candidate = record.id;
+    if (usedIds.has(candidate)) candidate = `${scope}:${candidate}`;
+    if (usedIds.has(candidate)) fail("AFRICAD_DRAWING_DIMENSION_ID_DUPLICATE");
+    usedIds.add(candidate);
+    return candidate === record.id ? record : Object.freeze({ ...record, id: candidate });
+  });
+}
+
+function canonicalBuildingDimensions(records, revision, modelHash) {
+  return records.map(record => {
+    if (record.kind === "BUILDING_EDGE") {
+      const edge = Number(record.id.slice("building-edge-".length));
+      return canonicalDimension(record, {
+        classification: "EXTERNAL",
+        sourceRef: "model/building/footprint",
+        sourceElement: sourceElement("building", "building", { part: "footprint", edge }),
+        revision, modelHash
+      });
+    }
+    if (record.kind === "SITE_CLEARANCE") {
+      return canonicalDimension(record, {
+        classification: "EXTERNAL",
+        sourceRef: "model/site",
+        sourceElement: sourceElement("site", "site", { side: record.side }),
+        revision, modelHash
+      });
+    }
+    fail("AFRICAD_DRAWING_DIMENSION_KIND_INVALID");
+  });
+}
+
+function canonicalStoreyDimensions(records, storeyId, entities, revision, modelHash) {
+  const { wallsById, openingsById, roomsById, partitionsById } = entities;
+  return records.map(record => {
+    const { kind, entityId } = record;
+    if (kind.startsWith("WALL_")) {
+      const wall = wallsById.get(entityId);
+      if (!wall) fail("AFRICAD_DRAWING_DIMENSION_SOURCE_INVALID");
+      return canonicalDimension(record, {
+        classification: wall.classification,
+        sourceRef: modelRef(["storeys", storeyId, "walls", wall.id]),
+        sourceElement: sourceElement("wall", wall.id, {
+          storeyId, classification: wall.classification
+        }),
+        revision, modelHash
+      });
+    }
+    if (kind.startsWith("OPENING_")) {
+      const opening = openingsById.get(entityId);
+      if (!opening) fail("AFRICAD_DRAWING_DIMENSION_SOURCE_INVALID");
+      const wall = wallsById.get(opening.wallId);
+      if (!wall) fail("AFRICAD_DRAWING_DIMENSION_SOURCE_INVALID");
+      return canonicalDimension(record, {
+        classification: wall.classification,
+        sourceRef: modelRef(["storeys", storeyId, "openings", opening.id]),
+        sourceElement: sourceElement(opening.type, opening.id, {
+          storeyId, wallId: opening.wallId
+        }),
+        revision, modelHash
+      });
+    }
+    if (kind.startsWith("ROOM_")) {
+      const room = roomsById.get(entityId);
+      if (!room) fail("AFRICAD_DRAWING_DIMENSION_SOURCE_INVALID");
+      return canonicalDimension(record, {
+        classification: "INTERNAL",
+        sourceRef: modelRef(["storeys", storeyId, "rooms", room.id]),
+        sourceElement: sourceElement("room", room.id, { storeyId }),
+        revision, modelHash
+      });
+    }
+    if (kind.startsWith("PARTITION_")) {
+      const partition = partitionsById.get(entityId);
+      if (!partition) fail("AFRICAD_DRAWING_DIMENSION_SOURCE_INVALID");
+      return canonicalDimension(record, {
+        classification: "INTERNAL",
+        sourceRef: modelRef(["storeys", storeyId, "partitions", partition.id]),
+        sourceElement: sourceElement("partition", partition.id, {
+          storeyId, partitionType: partition.type
+        }),
+        revision, modelHash
+      });
+    }
+    fail("AFRICAD_DRAWING_DIMENSION_KIND_INVALID");
+  });
+}
 
 function wallSegments(wall, openings, connectedWalls) {
   const a = wall.start;
@@ -546,6 +759,559 @@ function validateOpeningWidths(openings) {
   }
 }
 
+function buildingScalarDimensions({ model, geometry, revision, modelHash }) {
+  const footprint = geometry.building.footprint;
+  if (!Array.isArray(footprint) || footprint.length < 3) fail("AFRICAD_DRAWING_FOOTPRINT_INVALID");
+  const originRef = modelRef(["building", "origin"]);
+  const originElement = sourceElement("building", "building", { part: "origin" });
+  return [
+    scalarDimension({
+      id: "building-width", kind: "BUILDING_WIDTH",
+      valueMm: model.building.width, classification: "EXTERNAL",
+      sourceRef: "model/building", sourceElement: sourceElement("building", "building"),
+      revision, modelHash, annotationAnchor: midpoint(footprint[0], footprint[1])
+    }),
+    scalarDimension({
+      id: "building-depth", kind: "BUILDING_DEPTH",
+      valueMm: model.building.depth, classification: "EXTERNAL",
+      sourceRef: "model/building", sourceElement: sourceElement("building", "building"),
+      revision, modelHash, annotationAnchor: midpoint(footprint[1], footprint[2])
+    }),
+    scalarDimension({
+      id: "building-origin-offset-x", kind: "BUILDING_ORIGIN_OFFSET_X",
+      valueMm: model.building.origin.x, label: `X ${(model.building.origin.x / 1000).toFixed(2)} m`,
+      classification: "EXTERNAL", sourceRef: originRef, sourceElement: originElement,
+      revision, modelHash, annotationAnchor: footprint[0]
+    }),
+    scalarDimension({
+      id: "building-origin-offset-y", kind: "BUILDING_ORIGIN_OFFSET_Y",
+      valueMm: model.building.origin.y, label: `Y ${(model.building.origin.y / 1000).toFixed(2)} m`,
+      classification: "EXTERNAL", sourceRef: originRef, sourceElement: originElement,
+      revision, modelHash, annotationAnchor: footprint[0]
+    }),
+    scalarDimension({
+      id: "site-width", kind: "SITE_WIDTH", valueMm: model.site.width,
+      classification: "EXTERNAL", sourceRef: "model/site",
+      sourceElement: sourceElement("site", "site"), revision, modelHash,
+      annotationAnchor: { x: model.site.width / 2, y: 0 }
+    }),
+    scalarDimension({
+      id: "site-depth", kind: "SITE_DEPTH", valueMm: model.site.depth,
+      classification: "EXTERNAL", sourceRef: "model/site",
+      sourceElement: sourceElement("site", "site"), revision, modelHash,
+      annotationAnchor: { x: 0, y: model.site.depth / 2 }
+    })
+  ];
+}
+
+function polygonAreaMm2(polygon) {
+  if (!Array.isArray(polygon) || polygon.length < 3) return NaN;
+  const points = polygon.length > 3 && distance(polygon[0], polygon[polygon.length - 1]) <= 1e-7
+    ? polygon.slice(0, -1) : polygon;
+  if (points.length < 3) return NaN;
+  let sum = 0;
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
+    if (!finite(a?.x) || !finite(a?.y) || !finite(b?.x) || !finite(b?.y)) return NaN;
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return Math.abs(sum) / 2;
+}
+
+function storeyScalarDimensions({ source, storey, walls, openings, rooms, partitions, revision, modelHash }) {
+  const storeyRef = modelRef(["storeys", storey.id]);
+  const storeyElement = sourceElement("storey", storey.id);
+  const datumAnchor = walls[0]?.start ?? { x: 0, y: 0 };
+  const wallById = new Map(walls.map(wall => [wall.id, wall]));
+  const sourceRoomsById = new Map((source.rooms ?? []).map(room => [room.id, room]));
+  const records = [
+    scalarDimension({
+      id: `storey-elevation-${storey.id}`, kind: "STOREY_ELEVATION",
+      valueMm: storey.elevation, label: levelLabel(storey.elevation),
+      classification: "LEVEL", sourceRef: storeyRef, sourceElement: storeyElement,
+      revision, modelHash, annotationAnchor: datumAnchor
+    }),
+    scalarDimension({
+      id: `storey-height-${storey.id}`, kind: "STOREY_HEIGHT",
+      valueMm: storey.height, classification: "LEVEL",
+      sourceRef: storeyRef, sourceElement: storeyElement,
+      revision, modelHash, annotationAnchor: datumAnchor
+    })
+  ];
+
+  for (const wall of walls) {
+    const ref = modelRef(["storeys", storey.id, "walls", wall.id]);
+    const element = sourceElement("wall", wall.id, {
+      storeyId: storey.id, classification: wall.classification
+    });
+    records.push(
+      scalarDimension({
+        id: `wall-height-${wall.id}`, kind: "WALL_HEIGHT", valueMm: wall.height,
+        classification: wall.classification, sourceRef: ref, sourceElement: element,
+        revision, modelHash, annotationAnchor: midpoint(wall.start, wall.end)
+      }),
+      scalarDimension({
+        id: `wall-position-x-${wall.id}`, kind: "WALL_POSITION_X",
+        valueMm: wall.start.x, label: `X ${(wall.start.x / 1000).toFixed(2)} m`,
+        classification: wall.classification, sourceRef: ref, sourceElement: element,
+        revision, modelHash, annotationAnchor: wall.start
+      }),
+      scalarDimension({
+        id: `wall-position-y-${wall.id}`, kind: "WALL_POSITION_Y",
+        valueMm: wall.start.y, label: `Y ${(wall.start.y / 1000).toFixed(2)} m`,
+        classification: wall.classification, sourceRef: ref, sourceElement: element,
+        revision, modelHash, annotationAnchor: wall.start
+      })
+    );
+  }
+
+  for (const opening of openings) {
+    const wall = wallById.get(opening.wallId);
+    if (!wall) fail("AFRICAD_DRAWING_OPENING_WALL_INVALID");
+    const ref = modelRef(["storeys", storey.id, "openings", opening.id]);
+    const element = sourceElement(opening.type, opening.id, {
+      storeyId: storey.id, wallId: opening.wallId
+    });
+    const classification = wall.classification;
+    const center = midpoint(opening.start, opening.end);
+    records.push(
+      scalarDimension({
+        id: `opening-end-offset-${opening.id}`, kind: "OPENING_END_OFFSET",
+        valueMm: distance(wall.start, opening.end), classification,
+        sourceRef: ref, sourceElement: element, revision, modelHash,
+        annotationAnchor: center
+      }),
+      scalarDimension({
+        id: `opening-height-${opening.id}`, kind: "OPENING_HEIGHT",
+        valueMm: opening.height, classification,
+        sourceRef: ref, sourceElement: element, revision, modelHash,
+        annotationAnchor: center
+      }),
+      scalarDimension({
+        id: `opening-sill-height-${opening.id}`, kind: "OPENING_SILL_HEIGHT",
+        valueMm: opening.sillHeight, classification,
+        sourceRef: ref, sourceElement: element, revision, modelHash,
+        annotationAnchor: opening.start
+      }),
+      scalarDimension({
+        id: `opening-head-height-${opening.id}`, kind: "OPENING_HEAD_HEIGHT",
+        valueMm: clean(opening.sillHeight + opening.height), classification,
+        sourceRef: ref, sourceElement: element, revision, modelHash,
+        annotationAnchor: opening.end
+      })
+    );
+  }
+
+  for (const room of rooms) {
+    const ref = modelRef(["storeys", storey.id, "rooms", room.id]);
+    const element = sourceElement("room", room.id, { storeyId: storey.id });
+    const anchor = room.label?.position ?? room.polygon[0];
+    if (room.polygon.length < 3) fail("AFRICAD_DRAWING_ROOM_POLYGON_INVALID");
+    const corners = room.polygon.length > 3 &&
+      distance(room.polygon[0], room.polygon[room.polygon.length - 1]) <= 1e-7
+      ? room.polygon.slice(0, -1) : room.polygon;
+    const areaMm2 = polygonAreaMm2(corners);
+    if (finite(areaMm2) && areaMm2 > 0) {
+      records.push(canonicalDimension({
+        id: `room-area-${room.id}`,
+        kind: "ROOM_AREA",
+        label: areaLabel(areaMm2),
+        scalar: true
+      }, {
+        valueMm: clean(areaMm2),
+        label: areaLabel(areaMm2),
+        classification: "INTERNAL",
+        sourceRef: ref,
+        sourceElement: element,
+        revision,
+        modelHash,
+        annotationAnchor: anchor,
+        unit: "mm2"
+      }));
+    }
+    if (corners.length === 4) {
+      records.push(
+        scalarDimension({
+          id: `room-width-${room.id}`, kind: "ROOM_WIDTH",
+          valueMm: distance(corners[0], corners[1]),
+          classification: "INTERNAL", sourceRef: ref, sourceElement: element,
+          revision, modelHash, annotationAnchor: anchor
+        }),
+        scalarDimension({
+          id: `room-depth-${room.id}`, kind: "ROOM_DEPTH",
+          valueMm: distance(corners[1], corners[2]),
+          classification: "INTERNAL", sourceRef: ref, sourceElement: element,
+          revision, modelHash, annotationAnchor: anchor
+        })
+      );
+    }
+    const ceilingHeightMm = sourceRoomsById.get(room.id)?.ceilingHeightMm;
+    if (ceilingHeightMm !== undefined) {
+      records.push(scalarDimension({
+        id: `room-ceiling-height-${room.id}`, kind: "ROOM_CEILING_HEIGHT",
+        valueMm: ceilingHeightMm, classification: "INTERNAL",
+        sourceRef: ref, sourceElement: element, revision, modelHash,
+        annotationAnchor: anchor
+      }));
+    }
+  }
+
+  for (const partition of partitions) {
+    const ref = modelRef(["storeys", storey.id, "partitions", partition.id]);
+    const element = sourceElement("partition", partition.id, {
+      storeyId: storey.id, partitionType: partition.type
+    });
+    records.push(
+      scalarDimension({
+        id: `partition-height-${partition.id}`, kind: "PARTITION_HEIGHT",
+        valueMm: partition.height, label: partition.heightLabel.text,
+        classification: "INTERNAL", sourceRef: ref, sourceElement: element,
+        revision, modelHash, annotationAnchor: partition.heightLabel.position
+      }),
+      scalarDimension({
+        id: `partition-position-x-${partition.id}`, kind: "PARTITION_POSITION_X",
+        valueMm: partition.start.x, label: `X ${(partition.start.x / 1000).toFixed(2)} m`,
+        classification: "INTERNAL", sourceRef: ref, sourceElement: element,
+        revision, modelHash, annotationAnchor: partition.start
+      }),
+      scalarDimension({
+        id: `partition-position-y-${partition.id}`, kind: "PARTITION_POSITION_Y",
+        valueMm: partition.start.y, label: `Y ${(partition.start.y / 1000).toFixed(2)} m`,
+        classification: "INTERNAL", sourceRef: ref, sourceElement: element,
+        revision, modelHash, annotationAnchor: partition.start
+      })
+    );
+  }
+
+  // Clear passage is a modelled storey-level arrangement attribute (used with
+  // living/dining partitions). Emit it only when explicitly modelled; never infer.
+  if (finite(source.clearPassageWidthMm) && source.clearPassageWidthMm > 0 && partitions.length > 0) {
+    const first = partitions[0];
+    const ref = modelRef(["storeys", storey.id]);
+    const element = sourceElement("storey", storey.id, {
+      livingDiningArrangement: source.livingDiningArrangement ?? null
+    });
+    records.push(scalarDimension({
+      id: `clear-passage-width-${storey.id}`,
+      kind: "CLEAR_PASSAGE_WIDTH",
+      valueMm: source.clearPassageWidthMm,
+      classification: "INTERNAL",
+      sourceRef: ref,
+      sourceElement: element,
+      revision,
+      modelHash,
+      annotationAnchor: first.heightLabel?.position ?? midpoint(first.start, first.end)
+    }));
+  }
+  return records;
+}
+
+// Structural records are derived strictly from existing geometry: 3D wall
+// solids, floor/ceiling surfaces and building footprint when 3D geometry is
+// supplied, otherwise from the validated 2D geometry and storey attributes.
+// Missing structural elements are reported in provenance, never fabricated.
+function validateStructuralGeometry3D({ model, geometry, geometry3D, storeys = geometry.storeys }) {
+  const footprint3D = geometry3D?.building?.footprint;
+  const footprint2D = geometry.building.footprint;
+  if (!Array.isArray(footprint3D) || footprint3D.length !== footprint2D.length ||
+      footprint3D.length < 3 || !Array.isArray(geometry3D.storeys) ||
+      !finite(geometry3D.topElevation)) {
+    fail("AFRICAD_DRAWING_STRUCTURAL_GEOMETRY_INVALID");
+  }
+  for (let i = 0; i < footprint3D.length; i++) {
+    const p = footprint3D[i];
+    const q = footprint2D[i];
+    if (!finite(p?.x) || !finite(p?.y) || !finite(p?.z) ||
+        Math.abs(p.x - q.x) > GEOMETRY_COORDINATE_TOLERANCE_MM ||
+        Math.abs(p.y - q.y) > GEOMETRY_COORDINATE_TOLERANCE_MM ||
+        Math.abs(p.z) > GEOMETRY_SCALAR_TOLERANCE_MM) {
+      fail("AFRICAD_DRAWING_STRUCTURAL_GEOMETRY_INVALID");
+    }
+  }
+  const expectedTop = Math.max(...model.storeys.map(storey => storey.elevation + storey.height));
+  if (Math.abs(geometry3D.topElevation - expectedTop) > GEOMETRY_SCALAR_TOLERANCE_MM) {
+    fail("AFRICAD_DRAWING_STRUCTURAL_GEOMETRY_INVALID");
+  }
+
+  for (let index = 0; index < geometry3D.storeys.length; index++) {
+    const g3 = geometry3D.storeys[index];
+    const storey = storeys[index];
+    const source = model.storeys[index];
+    if (!Array.isArray(g3?.floor) || !Array.isArray(g3?.ceiling) ||
+        g3.floor.length !== footprint3D.length || g3.ceiling.length !== footprint3D.length ||
+        !Array.isArray(g3.walls) || g3.walls.length !== storey.walls.length) {
+      fail("AFRICAD_DRAWING_STRUCTURAL_GEOMETRY_INVALID");
+    }
+    const floorZ = g3.floor[0].z;
+    const ceilingZ = g3.ceiling[0].z;
+    if (Math.abs(floorZ - source.elevation) > GEOMETRY_SCALAR_TOLERANCE_MM ||
+        Math.abs(ceilingZ - (source.elevation + source.height)) > GEOMETRY_SCALAR_TOLERANCE_MM) {
+      fail("AFRICAD_DRAWING_STRUCTURAL_GEOMETRY_INVALID");
+    }
+    for (let i = 0; i < footprint3D.length; i++) {
+      for (const surface of [g3.floor, g3.ceiling]) {
+        const p = surface[i];
+        if (!finite(p?.x) || !finite(p?.y) || !finite(p?.z) ||
+            Math.abs(p.x - footprint3D[i].x) > GEOMETRY_COORDINATE_TOLERANCE_MM ||
+            Math.abs(p.y - footprint3D[i].y) > GEOMETRY_COORDINATE_TOLERANCE_MM) {
+          fail("AFRICAD_DRAWING_STRUCTURAL_GEOMETRY_INVALID");
+        }
+      }
+      if (Math.abs(g3.floor[i].z - floorZ) > GEOMETRY_SCALAR_TOLERANCE_MM ||
+          Math.abs(g3.ceiling[i].z - ceilingZ) > GEOMETRY_SCALAR_TOLERANCE_MM) {
+        fail("AFRICAD_DRAWING_STRUCTURAL_GEOMETRY_INVALID");
+      }
+    }
+    const wallsById = indexById(g3.walls, "AFRICAD_DRAWING_STRUCTURAL_GEOMETRY_INVALID");
+    for (const wall of storey.walls) {
+      const g3Wall = wallsById.get(wall.id);
+      if (!g3Wall || !finite(g3Wall.thickness) || !finite(g3Wall.height) ||
+          Math.abs(g3Wall.thickness - wall.thickness) > GEOMETRY_SCALAR_TOLERANCE_MM ||
+          Math.abs(g3Wall.height - wall.height) > GEOMETRY_SCALAR_TOLERANCE_MM ||
+          !Array.isArray(g3Wall.solids) || g3Wall.solids.length === 0) {
+        fail("AFRICAD_DRAWING_STRUCTURAL_GEOMETRY_INVALID");
+      }
+      const wallLength = distance(wall.start, wall.end);
+      const sourceOpenings = (source.openings ?? [])
+        .filter(opening => opening.wallId === wall.id)
+        .map(opening => ({
+          from: opening.offset,
+          to: opening.offset + opening.width,
+          bottom: opening.sillHeight,
+          top: opening.sillHeight + opening.height
+        }))
+        .sort((a, b) => a.from - b.from);
+      const cuts = [...new Set([0, wallLength, ...sourceOpenings.flatMap(o => [o.from, o.to])])].sort((a, b) => a - b);
+      const intervals = [];
+      for (let i = 0; i < cuts.length - 1; i++) {
+        if (cuts[i + 1] - cuts[i] > EPS) intervals.push([cuts[i], cuts[i + 1]]);
+      }
+      const bandsByInterval = intervals.map(() => []);
+      // Each horizontal slice of a wall is either a full-height pier or a
+      // span occupied by one or more openings. The solid bands in that slice
+      // must tile the wall height outside the merged opening bands, exactly as
+      // the 3D geometry engine models wall material around voids.
+      const expectedBandsByInterval = intervals.map(([from, to]) => {
+        const center = (from + to) / 2;
+        const holes = sourceOpenings
+          .filter(opening => center > opening.from + EPS && center < opening.to - EPS)
+          .map(opening => ({ bottom: opening.bottom, top: opening.top }))
+          .sort((a, b) => a.bottom - b.bottom);
+        const mergedHoles = [];
+        for (const hole of holes) {
+          const last = mergedHoles[mergedHoles.length - 1];
+          if (last && hole.bottom <= last.top + GEOMETRY_SCALAR_TOLERANCE_MM) {
+            last.top = Math.max(last.top, hole.top);
+          } else {
+            mergedHoles.push({ ...hole });
+          }
+        }
+        const expected = [];
+        let cursor = 0;
+        for (const hole of mergedHoles) {
+          if (hole.bottom > cursor + EPS) expected.push([cursor, hole.bottom]);
+          cursor = Math.max(cursor, hole.top);
+        }
+        if (cursor < wall.height - EPS) expected.push([cursor, wall.height]);
+        return expected;
+      });
+      for (const solid of g3Wall.solids) {
+        if (solid?.wallId !== wall.id ||
+            !finite(solid.from) || !finite(solid.to) ||
+            !finite(solid.bottom) || !finite(solid.top) ||
+            solid.from < -EPS || solid.to <= solid.from + EPS ||
+            solid.to > wallLength + GEOMETRY_COORDINATE_TOLERANCE_MM ||
+            solid.bottom < -EPS || solid.top <= solid.bottom + EPS ||
+            solid.top > wall.height + GEOMETRY_SCALAR_TOLERANCE_MM) {
+          fail("AFRICAD_DRAWING_STRUCTURAL_GEOMETRY_INVALID");
+        }
+        const intervalIndex = intervals.findIndex(([from, to]) =>
+          Math.abs(solid.from - from) <= GEOMETRY_COORDINATE_TOLERANCE_MM &&
+          Math.abs(solid.to - to) <= GEOMETRY_COORDINATE_TOLERANCE_MM
+        );
+        if (intervalIndex < 0) fail("AFRICAD_DRAWING_STRUCTURAL_GEOMETRY_INVALID");
+        const allowed = new Set([0, wall.height]);
+        const center = (solid.from + solid.to) / 2;
+        for (const opening of sourceOpenings) {
+          if (center > opening.from + EPS && center < opening.to - EPS) {
+            allowed.add(opening.bottom);
+            allowed.add(opening.top);
+          }
+        }
+        const allowedBand = value => [...allowed].some(bound =>
+          Math.abs(value - bound) <= GEOMETRY_SCALAR_TOLERANCE_MM
+        );
+        if (!allowedBand(solid.bottom) || !allowedBand(solid.top)) {
+          fail("AFRICAD_DRAWING_STRUCTURAL_GEOMETRY_INVALID");
+        }
+        bandsByInterval[intervalIndex].push(solid);
+      }
+      // Solid bands must tile the wall material in every interval exactly, so
+      // no pier width or opening band can be fabricated by adding, dropping or
+      // shifting solids.
+      for (let i = 0; i < bandsByInterval.length; i++) {
+        const bands = bandsByInterval[i].sort((a, b) => a.bottom - b.bottom);
+        const expected = expectedBandsByInterval[i];
+        if (bands.length !== expected.length) {
+          fail("AFRICAD_DRAWING_STRUCTURAL_GEOMETRY_INVALID");
+        }
+        for (let j = 0; j < expected.length; j++) {
+          if (Math.abs(bands[j].bottom - expected[j][0]) > GEOMETRY_SCALAR_TOLERANCE_MM ||
+              Math.abs(bands[j].top - expected[j][1]) > GEOMETRY_SCALAR_TOLERANCE_MM) {
+            fail("AFRICAD_DRAWING_STRUCTURAL_GEOMETRY_INVALID");
+          }
+        }
+      }
+    }
+  }
+}
+
+function structuralDimensions({ model, geometry, geometry3D, storeys, revision, modelHash }) {
+  const geometrySource = geometry3D === null ? "geometry2d" : "geometry3d";
+  const ref = parts => modelRef([geometrySource, ...parts]);
+  const records = [];
+  const add = ({ id, kind, valueMm, label = dimensionLabel(valueMm), classification, sourceRef, sourceElement: element, annotationAnchor }) => {
+    if (!finite(valueMm) || valueMm <= EPS) fail("AFRICAD_DRAWING_STRUCTURAL_VALUE_INVALID");
+    records.push(scalarDimension({
+      id, kind, valueMm, label, classification, sourceRef,
+      sourceElement: element, revision, modelHash, annotationAnchor
+    }));
+  };
+
+  const footprint = geometry3D === null ? geometry.building.footprint : geometry3D.building.footprint;
+  const footprintWidth = distance(footprint[0], footprint[1]);
+  const footprintDepth = distance(footprint[1], footprint[2]);
+  if (Math.abs(footprintWidth - model.building.width) > GEOMETRY_COORDINATE_TOLERANCE_MM ||
+      Math.abs(footprintDepth - model.building.depth) > GEOMETRY_COORDINATE_TOLERANCE_MM) {
+    fail("AFRICAD_DRAWING_STRUCTURAL_VALUE_INVALID");
+  }
+  const footprintRef = ref(["building", "footprint"]);
+  const footprintElement = sourceElement("building", "building", { part: "footprint" });
+  add({
+    id: "structural-footprint-width", kind: "STRUCTURAL_FOOTPRINT_WIDTH",
+    valueMm: footprintWidth, label: `X ${dimensionLabel(footprintWidth)}`,
+    classification: "EXTERNAL", sourceRef: footprintRef, sourceElement: footprintElement,
+    annotationAnchor: midpoint(footprint[0], footprint[1])
+  });
+  add({
+    id: "structural-footprint-depth", kind: "STRUCTURAL_FOOTPRINT_DEPTH",
+    valueMm: footprintDepth, label: `Y ${dimensionLabel(footprintDepth)}`,
+    classification: "EXTERNAL", sourceRef: footprintRef, sourceElement: footprintElement,
+    annotationAnchor: midpoint(footprint[1], footprint[2])
+  });
+  const overallHeight = geometry3D === null
+    ? Math.max(...model.storeys.map(storey => storey.elevation + storey.height))
+    : geometry3D.topElevation;
+  add({
+    id: "structural-overall-height", kind: "STRUCTURAL_OVERALL_HEIGHT",
+    valueMm: overallHeight, classification: "LEVEL",
+    sourceRef: geometry3D === null ? ref(["storeys"]) : ref(["topElevation"]),
+    sourceElement: sourceElement("building", "building", { part: "height" }),
+    annotationAnchor: footprint[0]
+  });
+
+  for (const [index, storey] of storeys.entries()) {
+    const source = model.storeys[index];
+    const g3 = geometry3D === null ? null : geometry3D.storeys[index];
+    const floorZ = g3 === null ? source.elevation : clean(g3.floor[0].z);
+    const ceilingZ = g3 === null ? clean(source.elevation + source.height) : clean(g3.ceiling[0].z);
+    const floorToFloor = clean(ceilingZ - floorZ);
+    if (Math.abs(floorToFloor - source.height) > GEOMETRY_SCALAR_TOLERANCE_MM ||
+        floorToFloor <= EPS) {
+      fail("AFRICAD_DRAWING_STRUCTURAL_VALUE_INVALID");
+    }
+    const floorSurface = g3 === null ? geometry.building.footprint : g3.floor;
+    const storeyElement = sourceElement("storey", storey.id, { storeyId: storey.id });
+    const floorElement = sourceElement("floor", storey.id, { storeyId: storey.id });
+    const anchor = point(floorSurface[0].x, floorSurface[0].y);
+    const floorRef = g3 === null ? ref(["storeys", storey.id, "elevation"]) : ref(["storeys", storey.id, "floor"]);
+    const ceilingRef = g3 === null ? ref(["storeys", storey.id, "height"]) : ref(["storeys", storey.id, "ceiling"]);
+
+    records.push(scalarDimension({
+      id: `structural-floor-elevation-${storey.id}`, kind: "STRUCTURAL_FLOOR_ELEVATION",
+      valueMm: floorZ, label: levelLabel(floorZ), classification: "LEVEL",
+      sourceRef: floorRef, sourceElement: storeyElement, revision, modelHash, annotationAnchor: anchor
+    }));
+    add({
+      id: `structural-floor-to-floor-${storey.id}`, kind: "STRUCTURAL_FLOOR_TO_FLOOR",
+      valueMm: floorToFloor, classification: "LEVEL",
+      sourceRef: ceilingRef, sourceElement: storeyElement, revision, modelHash, annotationAnchor: anchor
+    });
+    const spanX = distance(floorSurface[0], floorSurface[1]);
+    const spanY = distance(floorSurface[1], floorSurface[2]);
+    const spanRef = g3 === null ? ref(["building", "footprint"]) : ref(["storeys", storey.id, "floor"]);
+    add({
+      id: `structural-floor-span-x-${storey.id}`, kind: "STRUCTURAL_FLOOR_SPAN_X",
+      valueMm: spanX, label: `X ${dimensionLabel(spanX)}`, classification: "EXTERNAL",
+      sourceRef: spanRef, sourceElement: floorElement, revision, modelHash,
+      annotationAnchor: midpoint(floorSurface[0], floorSurface[1])
+    });
+    add({
+      id: `structural-floor-span-y-${storey.id}`, kind: "STRUCTURAL_FLOOR_SPAN_Y",
+      valueMm: spanY, label: `Y ${dimensionLabel(spanY)}`, classification: "EXTERNAL",
+      sourceRef: spanRef, sourceElement: floorElement, revision, modelHash,
+      annotationAnchor: midpoint(floorSurface[1], floorSurface[2])
+    });
+
+    const g3Walls = g3 === null ? null : indexById(g3.walls, "AFRICAD_DRAWING_STRUCTURAL_GEOMETRY_INVALID");
+    for (const wall of storey.walls) {
+      const g3Wall = g3Walls === null ? null : g3Walls.get(wall.id);
+      const wallLength = distance(wall.start, wall.end);
+      const wallThickness = g3Wall === null ? wall.thickness : g3Wall.thickness;
+      const wallHeight = g3Wall === null
+        ? wall.height
+        : clean(Math.max(...g3Wall.solids.map(solid => solid.top)) - Math.min(...g3Wall.solids.map(solid => solid.bottom)));
+      if (Math.abs(wallHeight - wall.height) > GEOMETRY_SCALAR_TOLERANCE_MM) {
+        fail("AFRICAD_DRAWING_STRUCTURAL_VALUE_INVALID");
+      }
+      const wallRef = g3Wall === null
+        ? ref(["storeys", storey.id, "walls", wall.id])
+        : ref(["storeys", storey.id, "walls", wall.id, "solids"]);
+      const wallElement = sourceElement("wall", wall.id, {
+        storeyId: storey.id, classification: wall.classification
+      });
+      const wallAnchor = midpoint(wall.start, wall.end);
+      add({
+        id: `structural-wall-length-${storey.id}-${wall.id}`, kind: "STRUCTURAL_WALL_LENGTH",
+        valueMm: wallLength, classification: wall.classification,
+        sourceRef: wallRef, sourceElement: wallElement, revision, modelHash, annotationAnchor: wallAnchor
+      });
+      add({
+        id: `structural-wall-thickness-${storey.id}-${wall.id}`, kind: "STRUCTURAL_WALL_THICKNESS",
+        valueMm: wallThickness, classification: wall.classification,
+        sourceRef: wallRef, sourceElement: wallElement, revision, modelHash, annotationAnchor: wallAnchor
+      });
+      add({
+        id: `structural-wall-height-${storey.id}-${wall.id}`, kind: "STRUCTURAL_WALL_HEIGHT",
+        valueMm: wallHeight, classification: wall.classification,
+        sourceRef: wallRef, sourceElement: wallElement, revision, modelHash, annotationAnchor: wallAnchor
+      });
+      if (g3Wall === null || g3Wall.solids.length <= 1) continue;
+      const { ux, uy } = wallFrame(wall);
+      g3Wall.solids.forEach((solid, solidIndex) => {
+        // Full-height solid slices between openings are the modelled wall piers.
+        if (Math.abs(solid.bottom) > EPS || Math.abs(solid.top - wallHeight) > GEOMETRY_SCALAR_TOLERANCE_MM) return;
+        const pierWidth = clean(solid.to - solid.from);
+        if (pierWidth <= EPS) return;
+        const center = (solid.from + solid.to) / 2;
+        add({
+          id: `structural-wall-pier-width-${storey.id}-${wall.id}-${solidIndex}`,
+          kind: "STRUCTURAL_WALL_PIER_WIDTH",
+          valueMm: pierWidth, classification: wall.classification,
+          sourceRef: ref(["storeys", storey.id, "walls", wall.id, "solids", String(solidIndex)]),
+          sourceElement: sourceElement("wallPier", `${wall.id}:${solidIndex}`, {
+            storeyId: storey.id, wallId: wall.id, classification: wall.classification
+          }),
+          revision, modelHash,
+          annotationAnchor: point(wall.start.x + ux * center, wall.start.y + uy * center)
+        });
+      });
+    }
+  }
+  return records;
+}
+
 export function createAfriCADDrawingDocument({ model, geometry, geometry3D = null, revision = model?.revision ?? "1", modelHash = null } = {}) {
   if (!model?.building || !model?.site || !Array.isArray(model.storeys) || !geometry?.building?.footprint || !Array.isArray(geometry.storeys)) {
     fail("AFRICAD_DRAWING_DOCUMENT_INPUT_INVALID");
@@ -578,6 +1344,7 @@ export function createAfriCADDrawingDocument({ model, geometry, geometry3D = nul
   const cos = Math.cos(radians);
   const sin = Math.sin(radians);
 
+  const storeyGroups = [];
   const storeys = geometry.storeys.map((storey, index) => {
     const source = model.storeys[index];
     if (storey.id !== source.id) fail("AFRICAD_DRAWING_STOREY_MISMATCH");
@@ -657,6 +1424,20 @@ export function createAfriCADDrawingDocument({ model, geometry, geometry3D = nul
       }),
       ...settingOut.flatMap(item => item.records)
     ];
+    const entities = {
+      wallsById: new Map(walls.map(wall => [wall.id, wall])),
+      openingsById: new Map(openings.map(opening => [opening.id, opening])),
+      roomsById: new Map(rooms.map(room => [room.id, room])),
+      partitionsById: new Map(partitions.map(partition => [partition.id, partition]))
+    };
+    const canonicalDimensions = canonicalStoreyDimensions(
+      dimensions, storey.id, entities, normalizedRevision, normalizedModelHash
+    );
+    const scalar = storeyScalarDimensions({
+      source, storey, walls, openings, rooms, partitions,
+      revision: normalizedRevision, modelHash: normalizedModelHash
+    });
+    storeyGroups.push({ id: storey.id, canonicalDimensions, scalar });
     return Object.freeze({
       id: storey.id, name: storey.name,
       elevation: storey.elevation, height: storey.height,
@@ -665,11 +1446,60 @@ export function createAfriCADDrawingDocument({ model, geometry, geometry3D = nul
       wallPolygons: Object.freeze(wallPolygons),
       openings: Object.freeze(openings),
       partitions: Object.freeze(partitions),
-      dimensions: Object.freeze(dimensions),
+      dimensions: Object.freeze(canonicalDimensions),
       livingDiningArrangement: storey.livingDiningArrangement,
       clearPassageWidthMm: storey.clearPassageWidthMm
     });
   });
+
+  // Elevation validation owns 3D wall/opening/roof consistency errors; run it
+  // before deriving structural dimensions from the same 3D solids.
+  const elevations = createAfriCADElevations({
+    model, geometry, geometry3D,
+    revision: normalizedRevision, modelHash: normalizedModelHash
+  });
+
+  const sections = createAfriCADSectionGeometry({
+    model, geometry, geometry3D,
+    revision: normalizedRevision, modelHash: normalizedModelHash
+  });
+  if (geometry3D !== null) {
+    validateStructuralGeometry3D({ model, geometry, geometry3D });
+  }
+
+  const buildingDimensions = canonicalBuildingDimensions([
+    ...footprintDimensions(geometry.building.footprint),
+    ...siteClearanceDimensions(geometry.building.footprint, geometry.site)
+  ], normalizedRevision, normalizedModelHash);
+  const usedDimensionIds = new Set();
+  const buildingRecords = scopeDimensionIds([
+    ...buildingScalarDimensions({ model, geometry, revision: normalizedRevision, modelHash: normalizedModelHash }),
+    ...buildingDimensions
+  ], "building", usedDimensionIds);
+  const scopedByStorey = new Map();
+  const storeyRecords = storeyGroups.map(group => {
+    const records = scopeDimensionIds(
+      [...group.canonicalDimensions, ...group.scalar], group.id, usedDimensionIds
+    );
+    scopedByStorey.set(group.id, records.filter(record => !record.scalar));
+    return records;
+  });
+  const structuralRecords = scopeDimensionIds(
+    structuralDimensions({
+      model, geometry, geometry3D, storeys,
+      revision: normalizedRevision, modelHash: normalizedModelHash
+    }),
+    "structural", usedDimensionIds
+  );
+  const dimensionRecords = [...buildingRecords, ...storeyRecords.flat(), ...structuralRecords];
+  const structuralUnmodeled = [
+    ...AFRICAD_STRUCTURAL_UNMODELED,
+    ...(geometry3D === null ? [AFRICAD_NO_3D_STRUCTURAL_GEOMETRY_NOTE] : [])
+  ];
+  const scopedStoreys = storeys.map(storey => Object.freeze({
+    ...storey,
+    dimensions: Object.freeze(scopedByStorey.get(storey.id))
+  }));
 
   const document = {
     schema: "AfriCADDrawingDocument",
@@ -682,10 +1512,7 @@ export function createAfriCADDrawingDocument({ model, geometry, geometry3D = nul
     site: structuredClone(geometry.site),
     building: Object.freeze({
       footprint: structuredClone(geometry.building.footprint),
-      dimensions: Object.freeze([
-        ...footprintDimensions(geometry.building.footprint),
-        ...siteClearanceDimensions(geometry.building.footprint, geometry.site)
-      ]),
+      dimensions: Object.freeze(buildingDimensions),
       entrance: structuredClone(geometry.building.entrance),
       orientation: geometry.building.orientation,
       bounds: structuredClone(geometry.building.bounds)
@@ -693,16 +1520,36 @@ export function createAfriCADDrawingDocument({ model, geometry, geometry3D = nul
     geometry3D: geometry3D === null ? null : structuredClone(geometry3D),
     roof: geometry3D?.roof ? structuredClone(geometry3D.roof) : null,
     topElevation: geometry3D?.topElevation ?? null,
-    elevations: createAfriCADElevations({
-      model, geometry, geometry3D,
-      revision: normalizedRevision, modelHash: normalizedModelHash
-    }),
+    elevations,
+    sections,
     bounds: structuredClone(geometry.drawingBounds),
     layers: Object.freeze([
       "A-SITE", "A-FOOTPRINT", "A-WALL", "A-PARTITION",
       "A-ROOM", "A-DOOR", "A-WINDOW", "A-DIMS", "A-ANNOTATION"
     ]),
-    storeys: Object.freeze(storeys)
+    dimensionRecords: Object.freeze(dimensionRecords),
+    dimensionProvenance: Object.freeze({
+      revision: normalizedRevision,
+      modelHash: normalizedModelHash,
+      units: DIMENSION_UNIT,
+      recordCount: dimensionRecords.length,
+      categories: Object.freeze([...new Set(dimensionRecords.map(record => record.category))]),
+      kinds: Object.freeze([...new Set(dimensionRecords.map(record => record.kind))]),
+      unmodeled: Object.freeze([
+        "Clear internal room dimensions between finished wall faces are not modelled; room dimensions describe canonical room polygons.",
+        "Opening sill/head heights, wall heights, partition heights and storey levels reflect modelled scalar attributes (opening head height is the modelled sill plus opening height), not inferred from 2D plan geometry.",
+        "Foundation, substructure, structural framing, finishes, roof overhangs and MEP dimensions are absent unless explicitly modelled.",
+        ...structuralUnmodeled
+      ]),
+      structural: Object.freeze({
+        geometrySource: geometry3D === null ? "geometry2d" : "geometry3d",
+        recordCount: structuralRecords.length,
+        categories: Object.freeze([...new Set(structuralRecords.map(record => record.category))]),
+        kinds: Object.freeze([...new Set(structuralRecords.map(record => record.kind))]),
+        unmodeled: Object.freeze(structuralUnmodeled)
+      })
+    }),
+    storeys: Object.freeze(scopedStoreys)
   };
   return deepFreeze(document);
 }

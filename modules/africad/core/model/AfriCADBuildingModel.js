@@ -373,6 +373,38 @@ export function createAfriCADBuildingModel(input = {}) {
 
   unique(storeys, "AFRICAD_STOREY_ID_DUPLICATE");
 
+  const sectionsInput = input.sections ?? [];
+  if (!Array.isArray(sectionsInput)) fail("AFRICAD_SECTION_DEFINITIONS_INVALID");
+  const sectionStoreyIds = new Set(storeys.map(s => s.id));
+  const seenSectionIds = new Set();
+  const sections = sectionsInput.map(section => {
+    if (!object(section)) fail("AFRICAD_SECTION_INVALID");
+    const id = identifier(section.id, "AFRICAD_SECTION_ID_INVALID");
+    if (seenSectionIds.has(id)) fail("AFRICAD_SECTION_ID_DUPLICATE");
+    seenSectionIds.add(id);
+    const name = String(section.name || id).trim();
+    if (!name) fail("AFRICAD_SECTION_NAME_INVALID");
+    const storeyId = identifier(section.storeyId, "AFRICAD_SECTION_STOREY_INVALID");
+    if (!sectionStoreyIds.has(storeyId)) fail("AFRICAD_SECTION_STOREY_NOT_FOUND");
+    if (!object(section.cut) || !object(section.cut.start) || !object(section.cut.end)) fail("AFRICAD_SECTION_CUT_INVALID");
+    const start = { x: nonNegative(section.cut.start.x, "AFRICAD_SECTION_CUT_INVALID"), y: nonNegative(section.cut.start.y, "AFRICAD_SECTION_CUT_INVALID") };
+    const end = { x: nonNegative(section.cut.end.x, "AFRICAD_SECTION_CUT_INVALID"), y: nonNegative(section.cut.end.y, "AFRICAD_SECTION_CUT_INVALID") };
+    if (Math.hypot(end.x - start.x, end.y - start.y) <= 1e-8) fail("AFRICAD_SECTION_CUT_ZERO_LENGTH");
+    const direction = section.viewDirection ?? section.direction;
+    if (typeof direction !== "string" || !["LEFT", "RIGHT"].includes(direction.trim().toUpperCase())) fail("AFRICAD_SECTION_DIRECTION_INVALID");
+    const viewDirection = direction.trim().toUpperCase();
+    let provenance;
+    if (section.provenance != null) {
+      if (!object(section.provenance) || typeof section.provenance.source !== "string" || !section.provenance.source.trim()) fail("AFRICAD_SECTION_PROVENANCE_INVALID");
+      provenance = { source: section.provenance.source.trim() };
+      if (section.provenance.note != null) {
+        if (typeof section.provenance.note !== "string" || !section.provenance.note.trim()) fail("AFRICAD_SECTION_PROVENANCE_INVALID");
+        provenance.note = section.provenance.note.trim();
+      }
+    }
+    return { id, name, storeyId, cut: { start, end }, viewDirection, units: "mm", ...(provenance ? { provenance } : {}) };
+  });
+
   const roofInput = input.roof ?? { type: "flat" };
   if (!object(roofInput)) fail("AFRICAD_ROOF_INVALID");
   const roofType = String(roofInput.type || "flat").toLowerCase();
@@ -403,7 +435,8 @@ export function createAfriCADBuildingModel(input = {}) {
     roof: {
       type: roofType,
       pitch: roofInput.pitch == null ? null : positive(roofInput.pitch, "AFRICAD_ROOF_PITCH_INVALID")
-    }
+    },
+    sections
   };
 }
 

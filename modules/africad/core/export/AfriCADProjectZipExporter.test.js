@@ -27,6 +27,9 @@ import {
   createAfriCADRoof3DSvgRenderer
 } from "../rendering/AfriCADRoof3DSvgRenderer.js";
 import { createAfriCADElevationPdfExporter } from "./AfriCADElevationPdfExporter.js";
+import { createAfriCADSectionSvgRenderer } from "../rendering/AfriCADSectionSvgRenderer.js";
+import { createAfriCADSectionPdfExporter } from "./AfriCADSectionPdfExporter.js";
+import { createAfriCADSectionDrawingRegister, SECTION_DRAWING_REGISTER_PATH, SECTION_PDF_PATH } from "../drawing/AfriCADSectionDrawingRegister.js";
 
 const execFileAsync = promisify(execFile);
 const sha256 = value => createHash("sha256").update(value).digest("hex");
@@ -764,6 +767,155 @@ test("binds 3D roof SVG in a separate 3D roof register without changing 2D roof 
     for (const badInput of rejectionCases) {
       await assert.rejects(exporter.export(badInput), /AFRICAD_PROJECT_ZIP_ROOF_3D_DRAWING_REGISTER_MISMATCH/);
     }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("binds section PDF/SVG/register into project package with revision/hash/path integrity and no elevation-order drift", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "africad-zip-section-"));
+  const outputPath = join(directory, "section-package.zip");
+  const generatedAt = "2026-12-27T00:00:00.000Z";
+  const canonicalModel = createAfriCADBuildingModel({
+    project: { id: "zip-sec", name: "ZIP Section House", jurisdiction: { country: "NG", state: "Oyo" } },
+    site: { width: 30000, depth: 25000 },
+    building: { width: 12000, depth: 9000, origin: { x: 3000, y: 3000 }, orientation: 0 },
+    storeys: [{
+      id: "ground", name: "Ground Floor", elevation: 0, height: 3000,
+      rooms: [{ id: "living", name: "Living Room", x: 0, y: 0, width: 6000, depth: 4500, type: "livingRoom" }],
+      walls: [
+        { id: "perimeter-north", start: { x: 0, y: 0 }, end: { x: 12000, y: 0 }, thickness: 200, height: 3000 },
+        { id: "perimeter-south", start: { x: 0, y: 9000 }, end: { x: 12000, y: 9000 }, thickness: 200, height: 3000 },
+        { id: "perimeter-west", start: { x: 0, y: 0 }, end: { x: 0, y: 9000 }, thickness: 200, height: 3000 },
+        { id: "perimeter-east", start: { x: 12000, y: 0 }, end: { x: 12000, y: 9000 }, thickness: 200, height: 3000 }
+      ],
+      openings: [{ id: "front-window", type: "window", wallId: "perimeter-north", offset: 5000, width: 1800, height: 1200, sillHeight: 900 }],
+      partitions: []
+    }],
+    sections: [{ id: "S-01", name: "Section A-A", storeyId: "ground", cut: { start: { x: 0, y: 4500 }, end: { x: 12000, y: 4500 } }, viewDirection: "LEFT" }],
+    roof: { type: "flat" }
+  });
+  const modelRevision = "ZIP-SEC-1";
+  const canonical = { ...canonicalModel, revision: modelRevision };
+  const canonicalModelJson = JSON.stringify(canonical);
+  const modelHash = sha256(canonicalModelJson);
+  const drawingDocument = createAfriCADDrawingDocument({
+    model: canonical,
+    geometry: createAfriCAD2DGeometryEngine().generate(canonical),
+    geometry3D: createAfriCAD3DGeometryEngine().generate(canonical),
+    revision: modelRevision,
+    modelHash
+  });
+
+  // Elevation baseline (must remain unchanged by section inclusion)
+  const elevationPackage = createAfriCADElevationPdfExporter().export({ drawingDocument, scale: 100 });
+  const elevationSvgRenderer = createAfriCADElevationSvgRenderer({ pixelsPerMetre: 10 });
+  const elevationSvgs = ["FRONT", "REAR", "LEFT", "RIGHT"].flatMap(facade =>
+    ["raw", "finished"].map(mode => ({
+      key: `${mode === "raw" ? "2D_RAW" : "2D_FINISHED"}:${facade}`,
+      file: `elevation-${facade}-2D-${mode}.svg`,
+      value: elevationSvgRenderer.render({ drawingDocument, facade, mode })
+    }))
+  );
+  const elevationSvgHashes = Object.fromEntries(elevationSvgs.map(item => [item.key, sha256(item.value)]));
+  const drawingRegister = createAfriCADDrawingRegister({
+    drawingDocument, elevationPackage, svgHashes: elevationSvgHashes, scale: 100, generatedAt
+  });
+  const elevationHashBefore = [
+    drawingRegister.elevationPdfHash,
+    ...drawingRegister.sheets.map(sheet => `${sheet.representation}:${sheet.facade}=${sheet.svgHash}`)
+  ].join("|");
+
+  // Section artifacts
+  const sectionSvgRenderer = createAfriCADSectionSvgRenderer();
+  const sectionRaw = sectionSvgRenderer.render({ drawingDocument, sectionId: "S-01", mode: "raw" });
+  const sectionFinished = sectionSvgRenderer.render({ drawingDocument, sectionId: "S-01", mode: "finished" });
+  // Section SVG is 400x400mm at 1:100 (MIN_SIZE 240 + 2*80 margins); A1 landscape has
+  // an 809x520mm printable area, whereas A3 landscape (388x223mm) cannot fit it.
+  const sectionPackage = await createAfriCADSectionPdfExporter().export({ drawingDocument, pageSize: "A1", orientation: "landscape", scale: 100, generatedAt });
+  const sectionDrawingRegister = createAfriCADSectionDrawingRegister({
+    drawingDocument,
+    sectionPackage,
+    scale: 100,
+    generatedAt,
+    svgHashes: {
+      "2D_RAW:S-01": sha256(sectionRaw),
+      "2D_FINISHED:S-01": sha256(sectionFinished)
+    }
+  });
+
+  // Regression (AFRICAD_PROJECT_ZIP_SECTION_DRAWING_REGISTER_MISMATCH): section SVG renderers return strings;
+  // exporter must accept string SVG values (like elevation/roof paths) and validate by SHA-256 bytes.
+  assert.equal(typeof sectionRaw, "string");
+  assert.equal(typeof sectionFinished, "string");
+
+  const drawings = {
+    "elevation-sheets.pdf": elevationPackage.buffer,
+    ...Object.fromEntries(elevationSvgs.map(item => [item.file, item.value])),
+    "section-sheets.pdf": sectionPackage.buffer,
+    "section-S-01-2D-raw.svg": sectionRaw,
+    "section-S-01-2D-finished.svg": sectionFinished
+  };
+  const exporter = createAfriCADProjectZipExporter();
+  const input = {
+    outputPath, model: canonical, canonicalModelJson, modelRevision, modelHash, generatedAt,
+    drawings, drawingRegister, sectionDrawingRegister
+  };
+
+  try {
+    const result = await exporter.export(input);
+    assert.equal(result.manifest.sectionDrawingRegisterPath, SECTION_DRAWING_REGISTER_PATH);
+    assert.equal(result.manifest.sectionPdfPath, SECTION_PDF_PATH);
+    assert.equal(result.manifest.sectionPdfHash, sectionDrawingRegister.sectionPdfHash);
+    assert.equal(result.manifest.sectionSheetCount, 2);
+    await execFileAsync("unzip", ["-t", outputPath]);
+    const readEntry = async (name) => (await execFileAsync("unzip", ["-p", outputPath, name], { encoding: "buffer", maxBuffer: 10 * 1024 * 1024 })).stdout;
+    const packagedSectionRegister = JSON.parse((await readEntry(SECTION_DRAWING_REGISTER_PATH)).toString());
+    const packagedExportRegister = JSON.parse((await readEntry("08_PROJECT_DOCUMENTATION/Export_Register.json")).toString());
+    const packagedManifest = JSON.parse((await readEntry("08_PROJECT_DOCUMENTATION/Project_Manifest.json")).toString());
+    const packagedDrawingRegister = JSON.parse((await readEntry("08_PROJECT_DOCUMENTATION/Drawing_Register.json")).toString());
+    const readme = (await readEntry("README.txt")).toString();
+    const checksumLines = (await readEntry("checksums.sha256")).toString().trim().split("\n");
+    const checksumMap = new Map(checksumLines.map(line => { const [hash, ...parts] = line.split("  "); return [parts.join("  "), hash]; }));
+
+    assert.equal(packagedSectionRegister.modelRevision, modelRevision);
+    assert.equal(packagedSectionRegister.modelHash, modelHash);
+    assert.equal(packagedSectionRegister.status, "UNVERIFIED");
+    assert.deepEqual(packagedSectionRegister.order, ["2D_RAW:S-01", "2D_FINISHED:S-01"]);
+    assert.equal(packagedSectionRegister.sectionPdfHash, sha256(await readEntry(SECTION_PDF_PATH)));
+    assert.equal(checksumMap.get(SECTION_PDF_PATH), packagedSectionRegister.sectionPdfHash);
+    assert.equal(checksumMap.get("02_CAD_DRAWINGS/section-S-01-2D-raw.svg"), sha256(sectionRaw));
+    assert.equal(checksumMap.get("02_CAD_DRAWINGS/section-S-01-2D-finished.svg"), sha256(sectionFinished));
+
+    const pdfEntry = packagedExportRegister.entries.find((e) => e.path === SECTION_PDF_PATH);
+    assert.equal(pdfEntry.drawingKind, "SECTION_PDF_PACKAGE");
+    assert.equal(pdfEntry.status, "UNVERIFIED");
+    assert.equal(pdfEntry.hash, packagedSectionRegister.sectionPdfHash);
+    assert.deepEqual(pdfEntry.sheetOrder, ["2D_RAW:S-01", "2D_FINISHED:S-01"]);
+    const rawSvgEntry = packagedExportRegister.entries.find((e) => e.path === "02_CAD_DRAWINGS/section-S-01-2D-raw.svg");
+    assert.equal(rawSvgEntry.drawingKind, "SECTION_SVG");
+    assert.equal(rawSvgEntry.sectionId, "S-01");
+    assert.equal(rawSvgEntry.representation, "2D_RAW");
+    assert.equal(rawSvgEntry.hash, sha256(sectionRaw));
+    assert.equal(rawSvgEntry.modelRevision, modelRevision);
+    assert.equal(rawSvgEntry.modelHash, modelHash);
+
+    assert.ok(readme.includes(SECTION_PDF_PATH));
+    assert.ok(readme.includes(SECTION_DRAWING_REGISTER_PATH));
+    assert.ok(packagedManifest.artifacts.some((a) => a.path === SECTION_DRAWING_REGISTER_PATH));
+
+    // Elevation order/hashes unchanged by section inclusion
+    assert.equal(packagedDrawingRegister.sheetCount, 12);
+    assert.equal([
+      packagedDrawingRegister.elevationPdfHash,
+      ...packagedDrawingRegister.sheets.map(sheet => `${sheet.representation}:${sheet.facade}=${sheet.svgHash}`)
+    ].join("|"), elevationHashBefore);
+
+    // Mismatch rejections
+    await assert.rejects(exporter.export({ ...input, drawings: { ...drawings, "section-sheets.pdf": Buffer.from("%PDF-1.4\nbad\n%%EOF\n") } }), /AFRICAD_PROJECT_ZIP_SECTION_DRAWING_REGISTER_MISMATCH/);
+    await assert.rejects(exporter.export({ ...input, drawings: { ...drawings, "section-S-01-2D-raw.svg": "<svg>tampered</svg>" } }), /AFRICAD_PROJECT_ZIP_SECTION_DRAWING_REGISTER_MISMATCH/);
+    await assert.rejects(exporter.export({ ...input, sectionDrawingRegister: { ...sectionDrawingRegister, modelHash: "0".repeat(64) } }), /AFRICAD_PROJECT_ZIP_SECTION_DRAWING_REGISTER_MISMATCH/);
+    await assert.rejects(exporter.export({ ...input, sectionDrawingRegister: { ...sectionDrawingRegister, revision: "OTHER" } }), /AFRICAD_PROJECT_ZIP_SECTION_DRAWING_REGISTER_MISMATCH/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

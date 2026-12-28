@@ -1,5 +1,10 @@
 import { writeFile } from "node:fs/promises";
 import { createAfriCADElevationSvgRenderer } from "../rendering/AfriCADElevationSvgRenderer.js";
+import {
+  createAfriCADSheetDrawingNumber,
+  createAfriCADSheetLegend,
+  createAfriCADTitleBlock
+} from "../drawing/AfriCADTitleBlock.js";
 
 const PT_PER_MM = 72 / 25.4;
 const PAGE_SIZES = {
@@ -38,7 +43,7 @@ const unescapeXml = value => String(value)
   .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
   .replace(/&amp;/g, "&");
 
-function pdfMultiDocument(pageWidth, pageHeight, streams) {
+export function createAfriCADMultiPagePdf(pageWidth, pageHeight, streams) {
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     `<< /Type /Pages /Kids [${streams.map((_, i) => `${6 + i * 2} 0 R`).join(" ")}] /Count ${streams.length} >>`,
@@ -286,14 +291,16 @@ function render3DToPdf(facade, geometry3D, area, scale) {
 
 export function createAfriCADElevationPdfExporter() {
   return {
-    export({
+    renderPackage({
       drawingDocument,
-      outputPath,
       pageSize = "A3",
       orientation = "landscape",
       scale = 100,
       generatedAt = new Date().toISOString(),
-      titleBlock = drawingDocument?.titleBlock ?? {}
+      titleBlock = drawingDocument?.titleBlock ?? {},
+      clientName,
+      expectedRevision,
+      expectedModelHash
     } = {}) {
       if (!PAGE_SIZES[pageSize]) fail("AFRICAD_ELEVATION_PDF_PAGE_SIZE_UNSUPPORTED");
       if (!["landscape", "portrait"].includes(orientation)) fail("AFRICAD_ELEVATION_PDF_ORIENTATION_INVALID");
@@ -309,7 +316,9 @@ export function createAfriCADElevationPdfExporter() {
       }
       const revision = String(drawing.revision);
       const modelHash = drawing.modelHash;
-      if (elevations.revision !== revision || elevations.modelHash !== modelHash) {
+      if ((expectedRevision !== undefined && String(expectedRevision) !== revision) ||
+          (expectedModelHash !== undefined && expectedModelHash !== modelHash) ||
+          elevations.revision !== revision || elevations.modelHash !== modelHash) {
         fail("AFRICAD_ELEVATION_PDF_REVISION_MISMATCH");
       }
       const facades = FACADES.map(name => {
@@ -329,6 +338,20 @@ export function createAfriCADElevationPdfExporter() {
       const pageWidth = pageWidthMm * PT_PER_MM;
       const pageHeight = pageHeightMm * PT_PER_MM;
       const svgRenderer = createAfriCADElevationSvgRenderer({ pixelsPerMetre: 1000 / scale });
+      const sheetTitleBlock = createAfriCADTitleBlock({
+        model: {
+          project: {
+            id: drawing.projectId ?? titleBlock?.project?.number,
+            name: drawing.projectName ?? titleBlock?.project?.name,
+            clientName: clientName ?? titleBlock?.project?.clientName ?? titleBlock?.clientName
+          }
+        },
+        titleBlock,
+        revision,
+        generatedAt,
+        scale: `1:${scale}`,
+        units: "mm"
+      });
       const streams = [];
       const pages = [];
 
@@ -360,11 +383,21 @@ export function createAfriCADElevationPdfExporter() {
           commands.push(`${fmt(12 * PT_PER_MM)} ${fmt(32 * PT_PER_MM)} m ${fmt((pageWidthMm - 12) * PT_PER_MM)} ${fmt(32 * PT_PER_MM)} l S`);
           const pageText = (value, xMm, yMm, size = 7, bold = false) =>
             commands.push(`BT /${bold ? "F2" : "F1"} ${fmt(size)} Tf ${fmt(xMm * PT_PER_MM)} ${fmt(yMm * PT_PER_MM)} Td (${esc(value)}) Tj ET`);
+          const drawingNumber = createAfriCADSheetDrawingNumber({
+            drawingNumber: sheetTitleBlock.drawing.number,
+            projectNumber: sheetTitleBlock.project.number,
+            sheet: index
+          });
+          const storeyScope = record.storeys.length
+            ? `ALL (${record.storeys.map(storey => storey.name || storey.storeyId).join(", ")})`
+            : "NONE";
           pageText(title, 16, 40, 11, true);
           pageText(`FACADE: ${record.facade} | SIDE: ${record.side} | REPRESENTATION: ${representation.label} | COMPASS: ${record.compassDirection ?? "UNVERIFIED"}`, 16, 35, 7);
-          pageText(`SCALE 1:${scale} | UNITS: mm | REV: ${revision} | MODEL HASH: ${modelHash}`, 16, 26, 6.5, true);
+          pageText(`STOREYS: ${storeyScope} | SCALE 1:${scale} | UNITS: mm | REV: ${revision} | MODEL HASH: ${modelHash}`, 16, 26, 6.5, true);
           pageText(`STATUS: ${record.status} | UNMODELED ITEMS: ${unmodeledCount} | PAGE ${index} OF 12 | ${generatedAt}`, 16, 20, 6);
-          pageText(`${String(titleBlock.project?.name ?? drawing.projectName ?? "AfriCAD Architectural Drawing")} | CANONICAL ELEVATION PACKAGE`, 16, 14, 6);
+          pageText(`${sheetTitleBlock.project.name} | CLIENT: ${sheetTitleBlock.project.clientName} | CANONICAL ELEVATION PACKAGE`, 16, 14, 6);
+          pageText(`DRAWING NO: ${drawingNumber}`, pageWidthMm - 105, 14, 5.5);
+          pageText(createAfriCADSheetLegend({ viewType: "ELEVATION", mode: representation.mode, representation: representation.key }), 16, 11.5, 4.5);
 
           if (representation.mode) {
             const svgText = svgRenderer.render({
@@ -400,14 +433,29 @@ export function createAfriCADElevationPdfExporter() {
           }));
         }
       }
-      const buffer = pdfMultiDocument(pageWidth, pageHeight, streams);
-      const result = {
-        buffer,
+      return {
+        streams,
         pageCount: pages.length,
         pages: Object.freeze(pages),
         pageSize, orientation, scale,
+        pageWidth, pageHeight,
         revision, modelHash,
         order: Object.freeze(pages.map(item => `${item.representation}:${item.facade}`))
+      };
+    },
+    export({ outputPath, ...options } = {}) {
+      const built = this.renderPackage(options);
+      const buffer = createAfriCADMultiPagePdf(built.pageWidth, built.pageHeight, built.streams);
+      const result = {
+        buffer,
+        pageCount: built.pageCount,
+        pages: built.pages,
+        pageSize: built.pageSize,
+        orientation: built.orientation,
+        scale: built.scale,
+        revision: built.revision,
+        modelHash: built.modelHash,
+        order: built.order
       };
       if (outputPath) return writeFile(outputPath, buffer).then(() => ({ ...result, outputPath }));
       return result;

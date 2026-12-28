@@ -59,6 +59,22 @@ test("renders room polygons and escaped labels", () => {
   assert.match(svg, /data-layer="A-ROOM"/);
 });
 
+test("finished 2D is a clean presentation plan and raw keeps technical styling", () => {
+  const finished = renderer.render({ model, geometry, mode: "finished" });
+  const raw = renderer.render({ model, geometry, mode: "raw" });
+  // finished: white/light interiors, solid wall poche, unobtrusive labels, no dims
+  assert.match(finished, /id="room-living"[^>]*fill="#FFFFFF" fill-opacity="1"/);
+  assert.match(finished, /id="room-living"[^>]*stroke="#cbd5e1"[^>]*stroke-width="1"(?![^>]*stroke-dasharray)/);
+  assert.match(finished, /id="room-label-living"[^>]*font-size="11" fill="#475569"/);
+  assert.match(finished, /id="wall-wall-1-0"[^>]*fill="#000000"/);
+  assert.match(finished, /id="layer-openings-0"[^>]*fill="none" stroke="#000000"/);
+  assert.doesNotMatch(finished, /data-layer="A-DIMS"/);
+  // raw: technical contrast, dashed room outline, dimensions present
+  assert.match(raw, /id="room-living"[^>]*fill="none" fill-opacity="0"[^>]*stroke="#64748b"[^>]*stroke-dasharray="2 2"/);
+  assert.match(raw, /id="room-label-living"[^>]*fill="#334155"/);
+  assert.match(raw, /data-layer="A-DIMS"/);
+});
+
 test("renders walls as filled, thickness-accurate polygons", () => {
   const svg = renderer.render({ model, geometry });
   assert.match(svg, /data-layer="A-WALL"/);
@@ -140,11 +156,13 @@ test("renders half-wall and decorative partitions on a separate layer", () => {
     const heightLabel = svg.match(/<text id="partition-height-living-dining-screen"[^>]*>(.*?)<\/text>/)?.[0];
     assert.ok(heightLabel, "partition height annotation should be rendered");
     assert.match(heightLabel, new RegExp(`H=${partition.height / 1000} m`));
-    assert.match(heightLabel, /fill="#000000"/);
+    assert.match(heightLabel, /fill="#475569"/);
     if (type === "DECORATIVE_PARTITION") {
       assert.match(footprint, /stroke-dasharray="6 3"/);
+      assert.match(footprint, /fill="none"/);
     } else {
       assert.doesNotMatch(footprint, /stroke-dasharray/);
+      assert.match(footprint, /fill="#000000"/);
     }
   }
 });
@@ -170,6 +188,10 @@ test("shows footprint dimensions only in raw mode", () => {
   assert.doesNotMatch(finished, /data-layer="A-DIMS"/);
   assert.doesNotMatch(finished, />10\.00 m</);
   assert.doesNotMatch(finished, />8\.00 m</);
+  // raw-only scalar annotations must not leak into finished
+  assert.match(raw, /data-dimension-scalar="true"/);
+  assert.doesNotMatch(finished, /data-dimension-scalar="true"/);
+  assert.doesNotMatch(finished, /STOREY_HEIGHT|WALL_HEIGHT|OPENING_HEIGHT|OPENING_SILL_HEIGHT|OPENING_HEAD_HEIGHT/);
 });
 
 test("escapes project and room text", () => {
@@ -231,6 +253,61 @@ test("produces deterministic SVG output", () => {
   const first = renderer.render({ model, geometry });
   const second = renderer.render({ model, geometry });
   assert.equal(first, second);
+});
+
+test("raw and finished share canonical geometry/records/revision/hash for same selection", () => {
+  const revision = "S3-PARITY";
+  const modelHash = modelHashOf({ ...model, revision }, revision);
+  const drawingDocument = createAfriCADDrawingDocument({ model: { ...model, revision }, geometry, revision, modelHash });
+  const raw = renderer.render({ drawingDocument, mode: "raw" });
+  const finished = renderer.render({ drawingDocument, mode: "finished" });
+  // same canonical identity and geometry-bearing records
+  for (const svg of [raw, finished]) {
+    assert.match(svg, /data-revision="S3-PARITY"/);
+    assert.match(svg, new RegExp(`data-model-hash="${modelHash}"`));
+    assert.match(svg, /id="building-footprint"/);
+    assert.match(svg, /id="wall-wall-1-0"/);
+    assert.match(svg, /id="room-living"/);
+    assert.match(svg, /door-leaf-door-1/);
+    assert.match(svg, /window-symbol-window-1/);
+  }
+  // identical wall/room/opening geometry (points/paths) across modes
+  const grab = (svg, re) => (svg.match(re) || [])[0];
+  assert.equal(grab(raw, /id="wall-wall-1-0"[^>]*points="[^"]+"/), grab(finished, /id="wall-wall-1-0"[^>]*points="[^"]+"/));
+  assert.equal(grab(raw, /id="room-living"[^>]*points="[^"]+"/), grab(finished, /id="room-living"[^>]*points="[^"]+"/));
+  assert.equal(grab(raw, /id="door-leaf-door-1"[^>]*/), grab(finished, /id="door-leaf-door-1"[^>]*/));
+  assert.equal(grab(raw, /id="door-swing-door-1"[^>]*/), grab(finished, /id="door-swing-door-1"[^>]*/));
+  assert.equal(grab(raw, /id="window-symbol-window-1"[^>]*x1="[^"]+"[^>]*y2="[^"]+"/), grab(finished, /id="window-symbol-window-1"[^>]*x1="[^"]+"[^>]*y2="[^"]+"/));
+  // raw carries canonical dimension metadata; finished does not render it
+  assert.match(raw, /data-dimension-id="building-edge-1"[^>]*data-model-revision="S3-PARITY"/);
+  assert.doesNotMatch(finished, /data-dimension-id="building-edge-1"/);
+});
+
+test("storey selection is identical across modes and preserves canonical parity", () => {
+  const twoStorey = structuredClone(model);
+  twoStorey.storeys.push({
+    id: "first", name: "First Floor", elevation: 3000, height: 3000,
+    rooms: [{ id: "bed", name: "Bedroom", x: 1000, y: 1000, width: 3000, depth: 3000 }],
+    walls: [{ id: "wall-2", start: { x: 0, y: 0 }, end: { x: 4000, y: 0 }, thickness: 200, height: 3000 }],
+    openings: []
+  });
+  const geo2 = createAfriCAD2DGeometryEngine().generate(twoStorey);
+  const revision = "S3-STOREY";
+  const mh = modelHashOf({ ...twoStorey, revision }, revision);
+  const doc = createAfriCADDrawingDocument({ model: { ...twoStorey, revision }, geometry: geo2, revision, modelHash: mh });
+  const rawGround = renderer.render({ drawingDocument: doc, mode: "raw", storeyId: "ground" });
+  const finGround = renderer.render({ drawingDocument: doc, mode: "finished", storeyId: "ground" });
+  assert.match(rawGround, /data-storey="ground"/);
+  assert.doesNotMatch(rawGround, /data-storey="first"/);
+  assert.match(finGround, /data-storey="ground"/);
+  assert.doesNotMatch(finGround, /data-storey="first"/);
+  assert.equal((rawGround.match(/id="wall-wall-1-0"/g) || []).length, 1);
+  assert.equal((finGround.match(/id="wall-wall-1-0"/g) || []).length, 1);
+  assert.doesNotMatch(finGround, /wall-wall-2/);
+  // selected-storey dimension scope matches canonical records
+  assert.match(rawGround, /data-entity-id="wall-1"/);
+  assert.doesNotMatch(rawGround, /data-entity-id="wall-2"/);
+  assert.doesNotMatch(finGround, /data-dimension-id=/);
 });
 
 test("derives the canonical modelHash when no drawing document is supplied", () => {

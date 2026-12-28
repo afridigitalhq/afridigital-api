@@ -10,6 +10,20 @@ import { MISSING_DELIVERABLES } from "../export/AfriCADProjectZipExporter.js";
 import { ELEVATION_SHEET_ORDER } from "../drawing/AfriCADDrawingRegister.js";
 import { ROOF_DRAWING_REGISTER_PATH } from "../drawing/AfriCADRoofDrawingRegister.js";
 import {
+  ARCHITECTURAL_PACKAGE_PDF_PATH,
+  ARCHITECTURAL_PACKAGE_REGISTER_PATH,
+  ARCHITECTURAL_SCHEDULE_IDS,
+  ARCHITECTURAL_SCHEDULES_CSV_PATH,
+  ARCHITECTURAL_SCHEDULES_JSON_PATH,
+  ARCHITECTURAL_SCHEDULES_PDF_PATH,
+  architecturalSheetOrder
+} from "../drawing/AfriCADArchitecturalPackageRegister.js";
+import {
+  SECTION_DRAWING_REGISTER_PATH,
+  SECTION_PDF_PATH,
+  sectionSheetOrder
+} from "../drawing/AfriCADSectionDrawingRegister.js";
+import {
   ROOF_3D_DRAWING_ID,
   ROOF_3D_REGISTER_PATH,
   ROOF_3D_REPRESENTATION,
@@ -88,6 +102,10 @@ test("generates the contract project package from the canonical Oyo design pipel
     }
     for (const path of [
       "01_ARCHITECTURAL_PDF/architectural-floor-plan.pdf",
+      ARCHITECTURAL_PACKAGE_PDF_PATH,
+      ARCHITECTURAL_SCHEDULES_CSV_PATH,
+      ARCHITECTURAL_SCHEDULES_PDF_PATH,
+      SECTION_PDF_PATH,
       "01_ARCHITECTURAL_PDF/architecture-report.pdf",
       "01_ARCHITECTURAL_PDF/architecture-report.csv",
       "01_ARCHITECTURAL_PDF/architecture-report.xlsx",
@@ -103,6 +121,9 @@ test("generates the contract project package from the canonical Oyo design pipel
       DRAWING_REGISTER_PATH,
       ROOF_DRAWING_REGISTER_PATH,
       ROOF_3D_REGISTER_PATH,
+      SECTION_DRAWING_REGISTER_PATH,
+      ARCHITECTURAL_PACKAGE_REGISTER_PATH,
+      ARCHITECTURAL_SCHEDULES_JSON_PATH,
       "03_STRUCTURAL_PDF_AND_CAD/README.txt",
       "04_PLUMBING_AND_DRAINAGE/README.txt",
       "05_ELECTRICAL/README.txt",
@@ -265,6 +286,80 @@ test("generates the contract project package from the canonical Oyo design pipel
     for (const marker of markers) {
       assert.equal(marker[5], revision);
       assert.equal(marker[6], result.modelHash);
+    }
+
+    // Scope 6: canonical architectural package, section register and schedules all
+    // derive from the same revision/modelHash and expose explicit sheet order.
+    const expectedSectionOrder = sectionSheetOrder((model.sections ?? []).map(section => section.id));
+    const expectedArchitecturalOrder = architecturalSheetOrder({
+      storeyIds: model.storeys.map(storey => storey.id),
+      sectionIds: (model.sections ?? []).map(section => section.id)
+    });
+    const sectionRegister = readJson(SECTION_DRAWING_REGISTER_PATH);
+    assert.equal(sectionRegister.status, "UNVERIFIED");
+    assert.equal(sectionRegister.modelRevision, revision);
+    assert.equal(sectionRegister.modelHash, result.modelHash);
+    assert.deepEqual(sectionRegister.order, expectedSectionOrder);
+    assert.equal(sectionRegister.sectionPdfHash, sha256(readEntry(SECTION_PDF_PATH)));
+    assert.equal(result.sectionSheetCount, expectedSectionOrder.length);
+
+    const architecturalPackageRegister = readJson(ARCHITECTURAL_PACKAGE_REGISTER_PATH);
+    assert.equal(architecturalPackageRegister.status, "UNVERIFIED");
+    assert.equal(architecturalPackageRegister.modelRevision, revision);
+    assert.equal(architecturalPackageRegister.modelHash, result.modelHash);
+    assert.equal(architecturalPackageRegister.scaleLabel, "1:100");
+    assert.equal(architecturalPackageRegister.units, "mm");
+    assert.equal(architecturalPackageRegister.sheetCount, expectedArchitecturalOrder.length);
+    assert.deepEqual(architecturalPackageRegister.order, expectedArchitecturalOrder);
+    assert.deepEqual(result.architecturalSheetOrder, expectedArchitecturalOrder);
+    assert.equal(result.architecturalSheetCount, expectedArchitecturalOrder.length);
+    assert.equal(architecturalPackageRegister.pdfHash, sha256(readEntry(ARCHITECTURAL_PACKAGE_PDF_PATH)));
+    assert.equal(architecturalPackageRegister.schedulesJsonHash, sha256(readEntry(ARCHITECTURAL_SCHEDULES_JSON_PATH)));
+    assert.equal(architecturalPackageRegister.schedulesCsvHash, sha256(readEntry(ARCHITECTURAL_SCHEDULES_CSV_PATH)));
+    assert.equal(architecturalPackageRegister.schedulesPdfHash, sha256(readEntry(ARCHITECTURAL_SCHEDULES_PDF_PATH)));
+    assert.equal(architecturalPackageRegister.provenance.canonicalModelHash, result.modelHash);
+
+    const schedules = readJson(ARCHITECTURAL_SCHEDULES_JSON_PATH);
+    assert.equal(schedules.status, "UNVERIFIED");
+    assert.equal(schedules.revision, revision);
+    assert.equal(schedules.modelHash, result.modelHash);
+    assert.deepEqual(Object.keys(schedules.schedules), [...ARCHITECTURAL_SCHEDULE_IDS]);
+    for (const id of ARCHITECTURAL_SCHEDULE_IDS) {
+      assert.equal(architecturalPackageRegister.scheduleCounts[id], schedules.schedules[id].rows.length);
+      assert.ok(schedules.schedules[id].rows.every(row =>
+        row.revision === revision && row.modelHash === result.modelHash && row.status === "UNVERIFIED"));
+    }
+    assert.ok(architecturalPackageRegister.unmodeled.length > 0);
+    assert.ok(architecturalPackageRegister.unsupported.some(entry => entry.status === "NOT_GENERATED"));
+
+    const architecturalPackagePdfRaw = readEntry(ARCHITECTURAL_PACKAGE_PDF_PATH).toString("latin1");
+    assert.ok(architecturalPackagePdfRaw.startsWith("%PDF-1.4"));
+    assert.equal(architecturalPackagePdfRaw.match(/\/Count (\d+)/)?.[1], String(expectedArchitecturalOrder.length));
+    const packageMarkers = [...architecturalPackagePdfRaw.matchAll(
+      /% SHEET=(\d+) VIEW_TYPE=(\w+) VIEW_ID=([^\s]+) REPRESENTATION=(\w+) REV=([^\s]+) HASH=([^\s]+)/g
+    )];
+    assert.deepEqual(
+      packageMarkers.map(item => `${item[4]}:${item[2]}:${item[3]}`),
+      expectedArchitecturalOrder
+    );
+    for (const marker of packageMarkers) {
+      assert.equal(marker[5], revision);
+      assert.equal(marker[6], result.modelHash);
+    }
+    const packagePdfText = [...architecturalPackagePdfRaw.matchAll(/\(([^()]*)\) Tj/g)]
+      .map(match => match[1].replace(/\\\(/g, "(").replace(/\\\)/g, ")").replace(/\\\\/g, "\\"))
+      .join(" ");
+    assert.ok(packagePdfText.includes("SCALE 1:100"));
+    assert.ok(packagePdfText.includes("DRAWING NO:"));
+    assert.ok(packagePdfText.includes("LEGEND:"));
+    assert.ok(packagePdfText.includes(`REV: ${revision}`));
+    assert.ok(packagePdfText.includes(`MODEL HASH: ${result.modelHash}`));
+    for (const record of [manifest, register, status]) {
+      assert.equal(record.architecturalSheetCount, expectedArchitecturalOrder.length);
+      assert.deepEqual(record.architecturalSheetOrder, expectedArchitecturalOrder);
+      assert.equal(record.architecturalPackageHash, architecturalPackageRegister.pdfHash);
+      assert.equal(record.sectionSheetCount, expectedSectionOrder.length);
+      assert.deepEqual(record.sectionSheetOrder, expectedSectionOrder);
     }
 
     // Phase 2: legacy roof-plan.svg remains byte-identical to the default renderer invocation,

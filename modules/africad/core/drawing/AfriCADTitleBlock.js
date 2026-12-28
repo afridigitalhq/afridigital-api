@@ -40,6 +40,7 @@ export function createAfriCADTitleBlock({
     project: {
       name: clean(titleBlock.project?.name ?? project.name),
       number: clean(titleBlock.project?.number ?? project.id),
+      clientName: clean(titleBlock.project?.clientName ?? titleBlock.clientName ?? project.clientName),
       jurisdiction: [
         jurisdiction.country,
         jurisdiction.state,
@@ -67,6 +68,39 @@ export function createAfriCADTitleBlock({
       showAfriCADAttribution: titleBlock.branding?.showAfriCADAttribution === true
     }
   };
+}
+
+// Deterministic, non-authoritative sheet identifier for UNVERIFIED canonical
+// packages. A user-supplied drawing number is used as the prefix when present;
+// no approval or registration number is asserted.
+export function createAfriCADSheetDrawingNumber({ drawingNumber, projectNumber, sheet = 1 } = {}) {
+  const base = clean(drawingNumber) !== UNSPECIFIED
+    ? clean(drawingNumber)
+    : clean(projectNumber) !== UNSPECIFIED ? clean(projectNumber) : "AFRICAD";
+  const index = Number(sheet);
+  if (!Number.isInteger(index) || index < 1) return `${base}-A`;
+  return `${base}-A-${String(index).padStart(3, "0")}`;
+}
+
+// Shared ASCII legend text describing only symbols emitted by the canonical
+// renderers; no specifications, standards or approvals are implied.
+export function createAfriCADSheetLegend({ viewType = "FLOOR_PLAN", mode = "finished", representation = null } = {}) {
+  if (representation === "3D") {
+    return "LEGEND: 3D CANONICAL PROJECTION | GREY WALL SOLIDS | BLUE ROOF FACES | DIMENSIONS IN mm | UNVERIFIED";
+  }
+  if (viewType === "SECTION") {
+    return mode === "raw"
+      ? "LEGEND: OUTLINED WALL CUTS | DASHED PARTITION CUTS | TEAL OPENING VOIDS + LABELS | RED UNMODELED NOTES | mm"
+      : "LEGEND: SOLID WALL POCHE | GREY PARTITION CUTS | TEAL OPENING VOIDS | FLOOR / CEILING LINES | RED UNMODELED NOTES | mm";
+  }
+  if (viewType === "ELEVATION") {
+    return mode === "raw"
+      ? "LEGEND: SOLID WALL MASSES | WHITE OPENINGS | ROOF PROFILE | TEAL DIMENSIONS | RED UNMODELED NOTES | mm"
+      : "LEGEND: SOLID WALL MASSES | WHITE OPENINGS | ROOF PROFILE | FLOOR LEVELS | TEAL DIMENSIONS | RED UNMODELED NOTES | mm";
+  }
+  return mode === "raw"
+    ? "LEGEND: DASHED ROOMS | DARK GREY WALL POCHE | TEAL DIMENSION WITNESSES (mm) | N NORTH ARROW | UNVERIFIED"
+    : "LEGEND: SOLID WALL POCHE | WHITE ROOMS | DOOR SWING / WINDOW SYMBOL | PARTITION HEIGHT LABEL | N NORTH ARROW | UNVERIFIED";
 }
 
 export default createAfriCADTitleBlock;

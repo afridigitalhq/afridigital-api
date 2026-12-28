@@ -178,3 +178,125 @@ test("creates separate 3D living-dining partition meshes at storey elevation", (
   assert.deepEqual(elevations, [3000, 4100]);
   assert.equal(result.walls.length, 1);
 });
+
+test("emits canonical 3D opening records with wall-relative placement and panel mesh", () => {
+  const result = engine.generate(makeModel());
+  const storey = result.storeys[0];
+  assert.equal(storey.openings.length, 2);
+  const door = storey.openings.find(o => o.id === "door-1");
+  const window = storey.openings.find(o => o.id === "window-1");
+  assert.equal(door.type, "door");
+  assert.equal(door.wallId, "wall-1");
+  assert.equal(door.width, 900);
+  assert.equal(door.height, 2100);
+  assert.equal(door.sillHeight, 0);
+  assert.deepEqual(door.start, { x: 2000, y: 2000, z: 0 });
+  assert.deepEqual(door.end, { x: 2900, y: 2000, z: 0 });
+  assert.equal(door.bottomZ, 0);
+  assert.equal(door.topZ, 2100);
+  assert.equal(door.panel.vertices.length, 8);
+  assert.equal(window.type, "window");
+  assert.equal(window.sillHeight, 900);
+  assert.equal(window.bottomZ, 900);
+  assert.equal(window.topZ, 2100);
+  assert.deepEqual(window.start, { x: 3500, y: 2000, z: 0 });
+  assert.deepEqual(window.end, { x: 4700, y: 2000, z: 0 });
+});
+
+test("keeps door/window voids clear while preserving lintel and sill wall material", () => {
+  const result = engine.generate(makeModel());
+  const solids = result.storeys[0].walls[0].solids;
+  // Door void (sill 0..2100, x 1000..1900 along wall) must not be filled.
+  assert.ok(!solids.some(s => s.from >= 1000 - 1e-6 && s.to <= 1900 + 1e-6 && s.bottom < 2100 - 1e-6 && s.top > 0 + 1e-6));
+  // Window void (sill 900..2100, x 2500..3700) must not be filled.
+  assert.ok(!solids.some(s => s.from >= 2500 - 1e-6 && s.to <= 3700 + 1e-6 && s.bottom < 2100 - 1e-6 && s.top > 900 + 1e-6));
+  // Lintel above door/window remains.
+  assert.ok(solids.some(s => s.from >= 1000 - 1e-6 && s.to <= 1900 + 1e-6 && s.bottom === 2100 && s.top === 3000));
+  // Sill below window remains.
+  assert.ok(solids.some(s => s.from >= 2500 - 1e-6 && s.to <= 3700 + 1e-6 && s.bottom === 0 && s.top === 900));
+  // Full-height pier before door remains.
+  assert.ok(solids.some(s => s.from === 0 && s.to === 1000 && s.bottom === 0 && s.top === 3000));
+});
+
+test("distinguishes half-wall demarcation from full-height decorative partition by canonical height", () => {
+  const base = makeModel();
+  const storey = base.storeys[0];
+  storey.rooms = [
+    { id: "living", name: "Living Room", type: "livingRoom", x: 1000, y: 1000, width: 4000, depth: 3000 },
+    { id: "dining", name: "Dining Room", type: "diningRoom", x: 5000, y: 1000, width: 3000, depth: 3000 }
+  ];
+  storey.livingDiningArrangement = "HALF_WALL_DEMARCATION";
+  storey.clearPassageWidthMm = 1200;
+  storey.partitions = [{
+    id: "screen", type: "HALF_WALL_DEMARCATION", roomA: "living", roomB: "dining",
+    start: { x: 5000, y: 1000 }, end: { x: 5000, y: 2800 },
+    thickness: 100, height: 1100, material: "blockwork"
+  }];
+  const half = engine.generate(base).storeys[0].partitions[0];
+
+  const fullModel = makeModel();
+  const fullStorey = fullModel.storeys[0];
+  fullStorey.rooms = structuredClone(storey.rooms);
+  fullStorey.livingDiningArrangement = "DECORATIVE_PARTITION";
+  fullStorey.clearPassageWidthMm = 1200;
+  fullStorey.partitions = [{
+    id: "screen", type: "DECORATIVE_PARTITION", roomA: "living", roomB: "dining",
+    start: { x: 5000, y: 1000 }, end: { x: 5000, y: 2800 },
+    thickness: 100, height: 3000, material: "blockwork"
+  }];
+  const full = engine.generate(fullModel).storeys[0].partitions[0];
+
+  assert.equal(half.type, "HALF_WALL_DEMARCATION");
+  assert.equal(full.type, "DECORATIVE_PARTITION");
+  assert.equal(half.height, 1100);
+  assert.equal(full.height, 3000);
+  const halfZ = [...new Set(half.solid.vertices.map(v => v.z))].sort((a, b) => a - b);
+  const fullZ = [...new Set(full.solid.vertices.map(v => v.z))].sort((a, b) => a - b);
+  assert.deepEqual(halfZ, [0, 1100]);
+  assert.deepEqual(fullZ, [0, 3000]);
+  assert.notDeepEqual(half.solid.vertices, full.solid.vertices);
+});
+
+test("keeps multi-storey openings and partitions at their own storey elevations", () => {
+  const model = makeModel();
+  model.storeys.push({
+    id: "upper",
+    name: "Upper Floor",
+    elevation: 3000,
+    height: 2800,
+    rooms: [
+      { id: "living-u", name: "Living Room", type: "livingRoom", x: 1000, y: 1000, width: 4000, depth: 3000 },
+      { id: "dining-u", name: "Dining Room", type: "diningRoom", x: 5000, y: 1000, width: 3000, depth: 3000 }
+    ],
+    walls: [{ id: "wall-u", start: { x: 0, y: 0 }, end: { x: 5000, y: 0 }, thickness: 200, height: 2800 }],
+    openings: [{ id: "win-u", type: "window", wallId: "wall-u", offset: 1000, width: 1200, height: 1200, sillHeight: 900 }],
+    livingDiningArrangement: "HALF_WALL_DEMARCATION",
+    clearPassageWidthMm: 1200,
+    partitions: [{ id: "p-u", type: "HALF_WALL_DEMARCATION", roomA: "living-u", roomB: "dining-u", start: { x: 5000, y: 1000 }, end: { x: 5000, y: 2800 }, thickness: 100, height: 1100 }]
+  });
+  const result = engine.generate(model);
+  const upper = result.storeys.find(s => s.id === "upper");
+  assert.equal(upper.openings[0].bottomZ, 3900);
+  assert.equal(upper.openings[0].topZ, 5100);
+  const pz = [...new Set(upper.partitions[0].solid.vertices.map(v => v.z))].sort((a, b) => a - b);
+  assert.deepEqual(pz, [3000, 4100]);
+});
+
+test("produces deterministic 3D output including openings and partitions", () => {
+  const model = makeModel();
+  const storey = model.storeys[0];
+  storey.rooms = [
+    { id: "living", name: "Living Room", type: "livingRoom", x: 1000, y: 1000, width: 4000, depth: 3000 },
+    { id: "dining", name: "Dining Room", type: "diningRoom", x: 5000, y: 1000, width: 3000, depth: 3000 }
+  ];
+  storey.livingDiningArrangement = "HALF_WALL_DEMARCATION";
+  storey.clearPassageWidthMm = 1200;
+  storey.partitions = [{ id: "screen", type: "HALF_WALL_DEMARCATION", roomA: "living", roomB: "dining", start: { x: 5000, y: 1000 }, end: { x: 5000, y: 2800 }, thickness: 100, height: 1100 }];
+  const before = structuredClone(model);
+  const a = engine.generate(model);
+  const b = engine.generate(model);
+  assert.deepEqual(a, b);
+  assert.deepEqual(model, before);
+  assert.deepEqual(a.storeys[0].openings, b.storeys[0].openings);
+  assert.deepEqual(a.storeys[0].partitions, b.storeys[0].partitions);
+});
